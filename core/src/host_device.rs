@@ -1,23 +1,27 @@
 //! Loopback VPN (`10.7.0.1` via LocalDevVPN / StosVPN) host transport for Dopamine-S.
 //! Supports BOTH:
 //! - iOS 15.0 – 16.7.x (including iPhone 8 Plus iOS 16.7.12): Classic Lockdown (`10.7.0.1:62078` + `pairing.plist`)
+//!   with explicit Darwin `IP_BOUND_IF` binding to the active `utun*` interface (`10.7.x.x`) so iOS 16 `configd`
+//!   never misroutes loopback VPN packets onto Wi-Fi (`en0`).
 //! - iOS 17.0 – 26.x: RemotePairing (`RPPairing` TLS-PSK tunnel + `RsdHandshake`)
 
-use std::net::IpAddr;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::pin::Pin;
 use std::time::Duration;
 
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
 use idevice::misagent::MisagentClient;
 use idevice::pairing_file::PairingFile;
-use idevice::provider::{IdeviceProvider, TcpProvider};
+use idevice::provider::IdeviceProvider;
 use idevice::remote_pairing::{
     connect_tls_psk_tunnel_native, RemotePairingClient, RpPairingFile, RpPairingSocket,
 };
 use idevice::rsd::RsdHandshake;
 use idevice::tcp::handle::AdapterHandle;
-use idevice::{IdeviceService, RsdService};
+use idevice::{Idevice, IdeviceError, IdeviceService, RsdService};
 
 pub const DEFAULT_TUNNEL_HOST: &str = "10.7.0.1";
 pub const PAIRABLE_DISPLAY_NAME: &str = "Dopamine-S";
@@ -36,21 +40,184 @@ pub fn normalize_vpn_target(raw: &str) -> String {
     }
 }
 
-pub fn provider(host: &str, pairing_path: &str) -> Result<TcpProvider, String> {
+/// Discovers the active Darwin `utun*` interface carrying `10.7.x.x` (LocalDevVPN / StosVPN)
+/// and returns `(ifname, ifindex, local_ipv4)`.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+pub fn find_loopback_utun(target_prefix: &str) -> Option<(String, u32, String)> {
+    use std::ffi::CStr;
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut head) } != 0 || head.is_null() {
+        return None;
+    }
+    let mut found = None;
+    let mut cur = head;
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() {
+            continue;
+        }
+        if (ifa.ifa_flags as i32 & libc::IFF_UP) == 0 {
+            continue;
+        }
+        let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
+            .to_string_lossy()
+            .into_owned();
+        if !name.starts_with("utun") {
+            continue;
+        }
+        let sa = unsafe { &*ifa.ifa_addr };
+        if sa.sa_family as i32 != libc::AF_INET {
+            continue;
+        }
+        let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+        let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).to_string();
+        if ip.starts_with(target_prefix) {
+            let idx = unsafe { libc::if_nametoindex(ifa.ifa_name) };
+            if idx > 0 {
+                found = Some((name, idx, ip));
+                break;
+            }
+        }
+    }
+    unsafe { libc::freeifaddrs(head) };
+    found
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "macos")))]
+pub fn find_loopback_utun(_target_prefix: &str) -> Option<(String, u32, String)> {
+    None
+}
+
+async fn connect_tcp_bound(
+    addr: IpAddr,
+    port: u16,
+    ifindex: Option<u32>,
+) -> std::io::Result<tokio::net::TcpStream> {
+    let sock_addr = SocketAddr::new(addr, port);
+    match addr {
+        IpAddr::V4(_) => {
+            let sock = tokio::net::TcpSocket::new_v4()?;
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            if let Some(idx) = ifindex {
+                use std::os::fd::AsRawFd;
+                let rc = unsafe {
+                    libc::setsockopt(
+                        sock.as_raw_fd(),
+                        libc::IPPROTO_IP,
+                        libc::IP_BOUND_IF,
+                        (&idx as *const u32).cast::<libc::c_void>(),
+                        std::mem::size_of::<u32>() as libc::socklen_t,
+                    )
+                };
+                if rc != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            let _ = ifindex;
+            sock.connect(sock_addr).await
+        }
+        IpAddr::V6(_) => tokio::net::TcpStream::connect(sock_addr).await,
+    }
+}
+
+/// Classic Lockdown `IdeviceProvider` that pins every TCP connection (port 62078 AND dynamic
+/// service ports for `misagent`, `AFC`, `installation_proxy`) to the active LocalDevVPN `utun*`
+/// interface via Darwin `IP_BOUND_IF`.
+#[derive(Debug)]
+pub struct BoundLoopbackProvider {
+    pub addr: IpAddr,
+    pub pairing_bytes: Vec<u8>,
+    pub label: String,
+    pub utun_name: Option<String>,
+    pub utun_index: Option<u32>,
+    pub utun_local_ip: Option<String>,
+}
+
+impl BoundLoopbackProvider {
+    pub fn route_summary(&self) -> String {
+        match (&self.utun_name, self.utun_index, &self.utun_local_ip) {
+            (Some(name), Some(idx), Some(lip)) => {
+                format!("{}:{} via {name}(if={idx}, local={lip})", self.addr, LOCKDOWN_PORT)
+            }
+            _ => format!("{}:{} (unbound)", self.addr, LOCKDOWN_PORT),
+        }
+    }
+}
+
+impl IdeviceProvider for BoundLoopbackProvider {
+    fn connect(
+        &self,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Idevice, IdeviceError>> + Send>> {
+        let addr = self.addr;
+        let label = self.label.clone();
+        let ifindex = self.utun_index;
+        Box::pin(async move {
+            let stream = tokio::time::timeout(
+                Duration::from_secs(8),
+                connect_tcp_bound(addr, port, ifindex),
+            )
+            .await
+            .map_err(|_| {
+                IdeviceError::Socket(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("TCP connect timed out ({addr}:{port}, ifindex={ifindex:?})"),
+                ))
+            })?
+            .map_err(IdeviceError::Socket)?;
+            Ok(Idevice::new(Box::new(stream), label))
+        })
+    }
+
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn get_pairing_file(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<PairingFile, IdeviceError>> + Send>> {
+        let bytes = self.pairing_bytes.clone();
+        Box::pin(async move { PairingFile::from_bytes(&bytes) })
+    }
+}
+
+pub fn provider(host: &str, pairing_path: &str) -> Result<BoundLoopbackProvider, String> {
     let target = normalize_vpn_target(host);
     let addr: IpAddr = target
         .parse()
         .map_err(|_| format!("Địa chỉ VPN loopback không hợp lệ: {target}"))?;
-    let pairing_file = PairingFile::read_from_file(pairing_path).map_err(|e| {
+    let pairing_bytes = std::fs::read(pairing_path).map_err(|e| {
         format!(
             "Không đọc được file ghép nối iPhone/iPad ({e}). Hãy chạy lại bộ cài USB 1 lần trên máy tính."
         )
     })?;
-    Ok(TcpProvider {
+    PairingFile::from_bytes(&pairing_bytes).map_err(|e| {
+        format!(
+            "File ghép nối bị hỏng ({e}). Hãy chạy lại bộ cài USB (--pair-only) trên máy tính."
+        )
+    })?;
+
+    let prefix = target
+        .split('.')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(".")
+        + ".";
+    let utun = find_loopback_utun(&prefix);
+    let (utun_name, utun_index, utun_local_ip) = match utun {
+        Some((n, i, lip)) => (Some(n), Some(i), Some(lip)),
+        None => (None, None, None),
+    };
+
+    Ok(BoundLoopbackProvider {
         addr,
-        scope_id: None,
-        pairing_file,
+        pairing_bytes,
         label: PAIRABLE_DISPLAY_NAME.into(),
+        utun_name,
+        utun_index,
+        utun_local_ip,
     })
 }
 
@@ -64,19 +231,42 @@ pub fn is_rp_pairing(path: &str) -> bool {
     }
 }
 
-pub async fn get_device_info_lockdown(p: &TcpProvider) -> Result<(String, String, String), String> {
-    let fut = async {
-        let mut ld = LockdownClient::connect(p).await.map_err(|e| {
+pub async fn get_device_info_lockdown(
+    p: &BoundLoopbackProvider,
+) -> Result<(String, String, String), String> {
+    let route = p.route_summary();
+
+    // Stage 1: TCP connect to lockdownd:62078 bound to utun
+    let mut ld = tokio::time::timeout(Duration::from_secs(9), LockdownClient::connect(p))
+        .await
+        .map_err(|_| {
             format!(
-                "Không kết nối được tới 10.7.0.1:62078 ({e}). Hãy bật LocalDevVPN trước khi gia hạn."
+                "[TCP timeout] Không tới được {route}. Kiểm tra LocalDevVPN đã bật và tắt/bật lại VPN nếu vừa đổi mạng."
+            )
+        })?
+        .map_err(|e| {
+            format!(
+                "[TCP connect lỗi] Không kết nối được {route} ({e}). Kiểm tra LocalDevVPN đã bật chưa."
             )
         })?;
-        let pf = p.get_pairing_file().await.map_err(|e| e.to_string())?;
-        ld.start_session(&pf).await.map_err(|e| {
+
+    // Stage 2: Lockdown StartSession + TLS handshake
+    let pf = p.get_pairing_file().await.map_err(|e| e.to_string())?;
+    tokio::time::timeout(Duration::from_secs(8), ld.start_session(&pf))
+        .await
+        .map_err(|_| {
             format!(
-                "Thiết bị từ chối file ghép nối ({e}). Hãy chạy lại bộ cài USB (--pair-only) trên máy tính."
+                "[TLS timeout] Kết nối được {route} nhưng hết thời gian bắt tay TLS StartSession."
+            )
+        })?
+        .map_err(|e| {
+            format!(
+                "[Pairing/TLS lỗi] Thiết bị từ chối file ghép nối trên {route} ({e}). Hãy chạy lại bộ cài USB chọn mục 2 (--pair-only)."
             )
         })?;
+
+    // Stage 3: Paired GetValue
+    let (name, udid, ver) = tokio::time::timeout(Duration::from_secs(6), async {
         let get = |v: Result<plist::Value, idevice::IdeviceError>| {
             v.ok()
                 .and_then(|v| v.as_string().map(str::to_string))
@@ -85,22 +275,23 @@ pub async fn get_device_info_lockdown(p: &TcpProvider) -> Result<(String, String
         let name = get(ld.get_value(Some("DeviceName"), None).await);
         let udid = get(ld.get_value(Some("UniqueDeviceID"), None).await);
         let ver = get(ld.get_value(Some("ProductVersion"), None).await);
-        if udid.is_empty() {
-            return Err("Thiết bị không trả về UDID.".to_string());
-        }
-        Ok((if name.is_empty() { "iPhone".into() } else { name }, udid, ver))
-    };
-    tokio::time::timeout(Duration::from_secs(15), fut)
-        .await
-        .map_err(|_| "Hết thời gian chờ kết nối tới 10.7.0.1. Hãy kiểm tra LocalDevVPN đã bật chưa.".to_string())?
+        (name, udid, ver)
+    })
+    .await
+    .map_err(|_| format!("[GetValue timeout] TLS OK nhưng không đọc kịp thông tin máy trên {route}."))?;
+
+    if udid.is_empty() {
+        return Err(format!("Thiết bị không trả về UDID qua {route}."));
+    }
+    Ok((if name.is_empty() { "iPhone".into() } else { name }, udid, ver))
 }
 
 async fn rp_connect(ip: IpAddr, cache: &str) -> Result<tokio::net::TcpStream, String> {
-    use tokio::net::TcpStream;
+    let utun_idx = find_loopback_utun("10.7.").map(|(_, idx, _)| idx);
     let try_port = |p: u16| async move {
         tokio::time::timeout(
             Duration::from_millis(800),
-            TcpStream::connect(std::net::SocketAddr::new(ip, p)),
+            connect_tcp_bound(ip, p, utun_idx),
         )
         .await
         .ok()?
@@ -121,7 +312,7 @@ async fn rp_connect(ip: IpAddr, cache: &str) -> Result<tokio::net::TcpStream, St
     }
     let lockdown = tokio::time::timeout(
         Duration::from_millis(1500),
-        TcpStream::connect(std::net::SocketAddr::new(ip, LOCKDOWN_PORT)),
+        connect_tcp_bound(ip, LOCKDOWN_PORT, utun_idx),
     )
     .await;
     if lockdown.is_err() {
@@ -141,7 +332,7 @@ async fn rp_connect(ip: IpAddr, cache: &str) -> Result<tokio::net::TcpStream, St
             set.spawn(async move {
                 tokio::time::timeout(
                     Duration::from_millis(400),
-                    TcpStream::connect(std::net::SocketAddr::new(ip, p)),
+                    connect_tcp_bound(ip, p, utun_idx),
                 )
                 .await
                 .ok()
@@ -178,6 +369,7 @@ pub async fn connect_rsd(
         .map_err(|e| format!("Không đọc được file RPPairing: {e}"))?;
     let cache = format!("{pairing_path}.rpport");
     let had_cache = Path::new(&cache).exists();
+    let utun_idx = find_loopback_utun("10.7.").map(|(_, idx, _)| idx);
     let fut = async {
         let stream = rp_connect(ip, &cache).await?;
         let mut rpc = RemotePairingClient::new(RpPairingSocket::new(stream), PAIRABLE_DISPLAY_NAME);
@@ -204,7 +396,7 @@ pub async fn connect_rsd(
             .create_tcp_listener()
             .await
             .map_err(|e| format!("Không mở được cổng tunnel: {e}"))?;
-        let ts = tokio::net::TcpStream::connect(std::net::SocketAddr::new(ip, port))
+        let ts = connect_tcp_bound(ip, port, utun_idx)
             .await
             .map_err(|e| format!("Không kết nối được tunnel: {e}"))?;
         let tunnel = connect_tls_psk_tunnel_native(ts, rpc.encryption_key())
@@ -252,12 +444,13 @@ pub async fn get_device_info(host: &str, pairing_path: &str) -> Result<serde_jso
         }));
     }
     let p = provider(host, pairing_path)?;
+    let route = p.route_summary();
     let (name, udid, ios) = get_device_info_lockdown(&p).await?;
     Ok(serde_json::json!({
         "name": name,
         "udid": udid,
         "ios": ios,
-        "mode": "lockdown",
+        "mode": format!("lockdown ({route})"),
     }))
 }
 
@@ -273,9 +466,11 @@ pub async fn connect_misagent(
         return Ok((client, Some(adapter)));
     }
     let p = provider(host, pairing_path)?;
-    let client = MisagentClient::connect(&p)
+    let route = p.route_summary();
+    let client = tokio::time::timeout(Duration::from_secs(12), MisagentClient::connect(&p))
         .await
-        .map_err(|e| format!("Không mở được misagent (Lockdown): {e}"))?;
+        .map_err(|_| format!("[misagent timeout] Hết thời gian mở dịch vụ misagent trên {route}."))?
+        .map_err(|e| format!("[misagent lỗi] Không mở được misagent trên {route}: {e}"))?;
     Ok((client, None))
 }
 
