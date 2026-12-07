@@ -70,6 +70,9 @@ def patch_pbxproj(pbx_path: Path) -> None:
     ID_VC_BUILD   = "D5A100042F00000100AA0004"
     ID_LIB_FILE   = "D5A100052F00000100AA0005"
     ID_LIB_BUILD  = "D5A100062F00000100AA0006"
+    ID_MGR_HDR    = "D5A100072F00000100AA0007"
+    ID_VC_HDR     = "D5A100082F00000100AA0008"
+    ID_C_HDR      = "D5A100092F00000100AA0009"
 
     replacements = [
         # 1. PBXBuildFile entries (ObjC sources)
@@ -85,12 +88,15 @@ def patch_pbxproj(pbx_path: Path) -> None:
             "\t\t8CDD08412B4F6D8700A32B61 /* libgrabkernel2.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 8CDD083B2B4F6D8200A32B61 /* libgrabkernel2.a */; };\n"
             f"\t\t{ID_LIB_BUILD} /* libdopamine_renew.a in Frameworks */ = {{isa = PBXBuildFile; fileRef = {ID_LIB_FILE} /* libdopamine_renew.a */; }};",
         ),
-        # 3. PBXFileReference entries (ObjC sources)
+        # 3. PBXFileReference entries (ObjC sources & headers)
         (
             "\t\t8C7198192ABF0E82003C6658 /* DOAppDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DOAppDelegate.m; sourceTree = \"<group>\"; };",
             "\t\t8C7198192ABF0E82003C6658 /* DOAppDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DOAppDelegate.m; sourceTree = \"<group>\"; };\n"
+            f"\t\t{ID_MGR_HDR} /* DORenewManager.h */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = DORenewManager.h; sourceTree = \"<group>\"; }};\n"
             f"\t\t{ID_MGR_FILE} /* DORenewManager.m */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DORenewManager.m; sourceTree = \"<group>\"; }};\n"
-            f"\t\t{ID_VC_FILE} /* DORenewViewController.m */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DORenewViewController.m; sourceTree = \"<group>\"; }};",
+            f"\t\t{ID_VC_HDR} /* DORenewViewController.h */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = DORenewViewController.h; sourceTree = \"<group>\"; }};\n"
+            f"\t\t{ID_VC_FILE} /* DORenewViewController.m */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DORenewViewController.m; sourceTree = \"<group>\"; }};\n"
+            f"\t\t{ID_C_HDR} /* dopamine_renew.h */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = dopamine_renew.h; sourceTree = \"<group>\"; }};",
         ),
         # 4. PBXFileReference entry (Rust staticlib)
         (
@@ -114,8 +120,11 @@ def patch_pbxproj(pbx_path: Path) -> None:
         (
             "\t\t\t\t8C7198192ABF0E82003C6658 /* DOAppDelegate.m */,",
             "\t\t\t\t8C7198192ABF0E82003C6658 /* DOAppDelegate.m */,\n"
+            f"\t\t\t\t{ID_MGR_HDR} /* DORenewManager.h */,\n"
             f"\t\t\t\t{ID_MGR_FILE} /* DORenewManager.m */,\n"
-            f"\t\t\t\t{ID_VC_FILE} /* DORenewViewController.m */,",
+            f"\t\t\t\t{ID_VC_HDR} /* DORenewViewController.h */,\n"
+            f"\t\t\t\t{ID_VC_FILE} /* DORenewViewController.m */,\n"
+            f"\t\t\t\t{ID_C_HDR} /* dopamine_renew.h */,",
         ),
         # 8. PBXSourcesBuildPhase
         (
@@ -199,8 +208,8 @@ def patch_app_delegates_and_ui(dopamine_root: Path) -> None:
     patch_file_once(
         main_vc,
         '#import "DOLogCrashViewController.h"\n',
-        '#import "DOLogCrashViewController.h"\n#import "DORenewViewController.h"\n',
-        '#import "DORenewViewController.h"',
+        '#import "DOLogCrashViewController.h"\n#import "../App Delegates/DORenewViewController.h"\n',
+        'DORenewViewController.h',
     )
     patch_file_once(
         main_vc,
