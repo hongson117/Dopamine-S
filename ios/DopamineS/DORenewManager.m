@@ -1,0 +1,742 @@
+#import "DORenewManager.h"
+#import "dopamine_renew.h"
+
+#import <BackgroundTasks/BackgroundTasks.h>
+#import <Security/Security.h>
+#import <UserNotifications/UserNotifications.h>
+#import <arpa/inet.h>
+#import <ifaddrs.h>
+#import <netdb.h>
+#import <net/if.h>
+#import <poll.h>
+#import <sys/socket.h>
+#import <unistd.h>
+
+NSNotificationName const DORenewStatusDidChangeNotification = @"DORenewStatusDidChangeNotification";
+
+static NSString *const kDSKeychainService       = @"com.hongson117.dopamines.keychain";
+static NSString *const kDSKeychainPasswordKey   = @"apple_id_password";
+static NSString *const kDSAppRefreshTaskID      = @"com.hongson117.dopamines.apprefresh";
+static NSString *const kDSProcessingTaskID      = @"com.hongson117.dopamines.processing";
+static NSString *const kDSURLScheme             = @"dopamine-s";
+static NSString *const kDSLocalDevVPNStoreURL   = @"https://apps.apple.com/app/id6755608044";
+
+static NSString *const kPrefAutoRenewEnabled    = @"ds_daily_auto_renew_enabled";
+static NSString *const kPrefAppleID             = @"ds_saved_apple_id";
+static NSString *const kPrefLastRenewUnix       = @"ds_last_renew_unix";
+static NSString *const kPrefLastRenewFast       = @"ds_last_renew_fast";
+static NSString *const kPrefLastSuccessSummary  = @"ds_last_success_summary";
+static NSString *const kPrefFastExpiresUnix     = @"ds_fast_renew_expires_unix";
+static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
+
+@implementation DORenewProfileStatus
+@end
+
+@interface DORenewManager ()
+@property (nonatomic, assign) BOOL isBusy;
+@property (nonatomic, copy) NSString *progressStage;
+@property (nonatomic, assign) double progressFraction;
+@property (nonatomic, copy, nullable) NSString *lastError;
+@property (nonatomic, copy, nullable) NSString *lastSuccessSummary;
+@property (nonatomic, assign) int64_t lastRenewedUnix;
+@property (nonatomic, assign) BOOL lastRenewWasFast;
+@property (nonatomic, copy, nullable) NSString *activeOpID;
+@property (nonatomic, strong) dispatch_queue_t workerQueue;
+@end
+
+static void ds_c_event_callback(void *ctx, const char *jsonEvent) {
+    if (!ctx || !jsonEvent) return;
+    DORenewManager *mgr = (__bridge DORenewManager *)ctx;
+    NSData *data = [NSData dataWithBytes:jsonEvent length:strlen(jsonEvent)];
+    NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![dict isKindOfClass:[NSDictionary class]]) return;
+    NSString *stage = [dict[@"stage"] isKindOfClass:[NSString class]] ? dict[@"stage"] : @"";
+    double progress = [dict[@"progress"] isKindOfClass:[NSNumber class]] ? [dict[@"progress"] doubleValue] : -1.0;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (stage.length > 0) {
+            mgr.progressStage = stage;
+        }
+        if (progress >= 0.0) {
+            mgr.progressFraction = progress;
+        }
+        [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:mgr];
+    });
+}
+
+static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *outBuf, size_t outCap) {
+    if (!ctx || !jsonQuestion || !outBuf || outCap == 0) return -1;
+    DORenewManager *mgr = (__bridge DORenewManager *)ctx;
+    NSData *data = [NSData dataWithBytes:jsonQuestion length:strlen(jsonQuestion)];
+    NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![dict isKindOfClass:[NSDictionary class]]) return -1;
+
+    NSString *kind = [dict[@"kind"] isKindOfClass:[NSString class]] ? dict[@"kind"] : @"";
+    __block NSString *answer = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = mgr.presenterViewController;
+        if (!presenter) {
+            for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                if ([scene isKindOfClass:[UIWindowScene class]]) {
+                    UIWindowScene *ws = (UIWindowScene *)scene;
+                    for (UIWindow *w in ws.windows) {
+                        if (w.isKeyWindow && w.rootViewController) {
+                            presenter = w.rootViewController;
+                            while (presenter.presentedViewController) {
+                                presenter = presenter.presentedViewController;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!presenter) {
+            dispatch_semaphore_signal(sem);
+            return;
+        }
+
+        if ([kind isEqualToString:@"2fa"]) {
+            NSString *lastErr = [dict[@"last_error"] isKindOfClass:[NSString class]] ? dict[@"last_error"] : nil;
+            NSString *msg = lastErr.length > 0
+                ? [NSString stringWithFormat:@"Mã trước không hợp lệ (%@). Nhập mã 6 số Apple ID:", lastErr]
+                : @"Nhập mã xác thực 2 bước (6 số) từ thiết bị tin cậy của bạn:";
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Xác thực 2 bước Apple ID"
+                                                                        message:msg
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+            [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+                tf.placeholder = @"123456";
+                tf.keyboardType = UIKeyboardTypeNumberPad;
+            }];
+            [ac addAction:[UIAlertAction actionWithTitle:@"Gửi SMS" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                answer = @"sms";
+                dispatch_semaphore_signal(sem);
+            }]];
+            [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+                answer = nil;
+                dispatch_semaphore_signal(sem);
+            }]];
+            [ac addAction:[UIAlertAction actionWithTitle:@"Xác nhận" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                answer = ac.textFields.firstObject.text ?: @"";
+                dispatch_semaphore_signal(sem);
+            }]];
+            [presenter presentViewController:ac animated:YES completion:nil];
+            return;
+        }
+
+        if ([kind isEqualToString:@"revoke_cert"]) {
+            NSArray *certs = [dict[@"certs"] isKindOfClass:[NSArray class]] ? dict[@"certs"] : @[];
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Đạt giới hạn chứng chỉ Apple ID"
+                                                                        message:@"Chọn 1 chứng chỉ cũ để thu hồi rồi tiếp tục gia hạn Dopamine-S:"
+                                                                 preferredStyle:UIAlertControllerStyleActionSheet];
+            for (NSDictionary *c in certs) {
+                if (![c isKindOfClass:[NSDictionary class]]) continue;
+                NSString *name = [c[@"name"] isKindOfClass:[NSString class]] ? c[@"name"] : @"Certificate";
+                NSString *serial = [c[@"serial"] isKindOfClass:[NSString class]] ? c[@"serial"] : @"";
+                if (serial.length == 0) continue;
+                NSString *title = [NSString stringWithFormat:@"Thu hồi: %@ (%@)", name, serial];
+                [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+                    answer = serial;
+                    dispatch_semaphore_signal(sem);
+                }]];
+            }
+            [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+                answer = nil;
+                dispatch_semaphore_signal(sem);
+            }]];
+            if (ac.popoverPresentationController) {
+                ac.popoverPresentationController.sourceView = presenter.view;
+                ac.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
+            }
+            [presenter presentViewController:ac animated:YES completion:nil];
+            return;
+        }
+
+        dispatch_semaphore_signal(sem);
+    });
+
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_SEC)));
+    if (answer == nil) return -1;
+    const char *utf8 = answer.UTF8String;
+    if (!utf8) return -1;
+    strlcpy(outBuf, utf8, outCap);
+    return 0;
+}
+
+@implementation DORenewManager
+
++ (instancetype)sharedManager {
+    static DORenewManager *shared = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        shared = [[DORenewManager alloc] init];
+    });
+    return shared;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _workerQueue = dispatch_queue_create("com.hongson117.dopamines.renew", DISPATCH_QUEUE_SERIAL);
+        _progressStage = @"";
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        if ([ud objectForKey:kPrefAutoRenewEnabled] == nil) {
+            [ud setBool:YES forKey:kPrefAutoRenewEnabled];
+        }
+        _lastRenewedUnix = (int64_t)[ud doubleForKey:kPrefLastRenewUnix];
+        _lastRenewWasFast = [ud boolForKey:kPrefLastRenewFast];
+        _lastSuccessSummary = [ud stringForKey:kPrefLastSuccessSummary];
+    }
+    return self;
+}
+
+#pragma mark - Private Storage (Excluded From Backup + USB Staging Ingestion)
+
+- (NSString *)privateStoragePath {
+    NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+    NSString *base = paths.firstObject ?: NSTemporaryDirectory();
+    NSString *dir = [[base stringByAppendingPathComponent:@"Dopamine-S"] stringByAppendingPathComponent:@"Storage"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:dir]) {
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    NSURL *url = [NSURL fileURLWithPath:dir isDirectory:YES];
+    [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    return dir;
+}
+
+- (NSString *)pairingFilePath {
+    return [[self privateStoragePath] stringByAppendingPathComponent:@"pairing.plist"];
+}
+
+- (NSString *)logFilePath {
+    NSString *base = [[self privateStoragePath] stringByDeletingLastPathComponent];
+    return [base stringByAppendingPathComponent:@"renew.log"];
+}
+
+/// Atomically ingests pairing.plist, installation-identity.json, and owner signing keys staged by
+/// the USB installer into Documents/Storage, then removes the staging copies from Documents so
+/// sensitive credentials are never left on a file-sharing surface or backed up to iCloud/iTunes.
+- (void)ingestUSBStagedFilesIfNeeded {
+    NSArray<NSString *> *docPaths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = docPaths.firstObject;
+    if (!docs) return;
+    NSString *stagedDir = [docs stringByAppendingPathComponent:@"Storage"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:stagedDir isDirectory:&isDir] || !isDir) return;
+
+    NSString *dstRoot = [self privateStoragePath];
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:stagedDir error:nil];
+    if (items.count == 0) return;
+
+    BOOL migratedAny = NO;
+    for (NSString *name in items) {
+        if ([name hasSuffix:@".tmp"]) continue;
+        NSString *src = [stagedDir stringByAppendingPathComponent:name];
+        NSString *dst = [dstRoot stringByAppendingPathComponent:name];
+        BOOL itemIsDir = NO;
+        [fm fileExistsAtPath:src isDirectory:&itemIsDir];
+        if ([fm fileExistsAtPath:dst]) {
+            [fm removeItemAtPath:dst error:nil];
+        }
+        NSError *moveErr = nil;
+        if ([fm moveItemAtPath:src toPath:dst error:&moveErr]) {
+            NSURL *dstURL = [NSURL fileURLWithPath:dst isDirectory:itemIsDir];
+            [dstURL setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+            migratedAny = YES;
+        }
+    }
+
+    if (migratedAny) {
+        [self appendLog:@"Đã tiếp nhận file ghép nối & khóa ký từ bộ cài USB vào vùng bảo mật riêng."];
+        NSString *idPath = [dstRoot stringByAppendingPathComponent:@"installation-identity.json"];
+        NSData *idData = [NSData dataWithContentsOfFile:idPath];
+        if (idData) {
+            NSDictionary *idDict = [NSJSONSerialization JSONObjectWithData:idData options:0 error:nil];
+            NSString *email = [idDict[@"apple_id"] isKindOfClass:[NSString class]] ? idDict[@"apple_id"] : nil;
+            if (email.length > 0 && self.savedAppleID.length == 0) {
+                self.savedAppleID = email;
+            }
+        }
+        NSArray<NSString *> *remaining = [fm contentsOfDirectoryAtPath:stagedDir error:nil];
+        if (remaining.count == 0) {
+            [fm removeItemAtPath:stagedDir error:nil];
+        }
+    }
+}
+
+#pragma mark - Lifecycle, Background Tasks & URL Scheme
+
+- (void)applicationDidFinishLaunching {
+    ds_init();
+    [self ingestUSBStagedFilesIfNeeded];
+    [self registerBackgroundTasks];
+    [self scheduleNextBackgroundCheck];
+    [[UNUserNotificationCenter currentNotificationCenter]
+        requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                      completionHandler:^(BOOL granted, NSError * _Nullable error) {}];
+}
+
+- (void)applicationDidBecomeActive {
+    [self ingestUSBStagedFilesIfNeeded];
+
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if ([ud boolForKey:kPrefPendingVPNRenew]) {
+        [ud setBool:NO forKey:kPrefPendingVPNRenew];
+        if ([self isLoopbackVPNActive]) {
+            [self appendLog:@"LocalDevVPN đã bật — bắt đầu gia hạn Dopamine-S."];
+            [self renewNowInteractive:YES forceFullReinstall:NO completion:nil];
+            return;
+        }
+    }
+
+    if (!self.dailyAutoRenewEnabled || self.isBusy) return;
+    DORenewProfileStatus *st = [self currentProfileStatus];
+    if (st.isTrollStore) return;
+    if (!self.hasPairingFile || self.savedAppleID.length == 0 || !self.hasSavedPassword) return;
+
+    int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
+    BOOL dueByDailyWindow = (self.lastRenewedUnix == 0) || ((now - self.lastRenewedUnix) >= 86400);
+    BOOL dueByLowDays = st.hasProfile && st.remainingDays < 5.0;
+    if ((dueByDailyWindow || dueByLowDays) && [self isLoopbackVPNActive]) {
+        [self appendLog:@"Đến lịch tự gia hạn hàng ngày (foreground) + VPN 10.7.0.1 sẵn sàng."];
+        [self renewNowInteractive:NO forceFullReinstall:NO completion:nil];
+    }
+}
+
+- (BOOL)handleIncomingURL:(NSURL *)url {
+    if (!url) return NO;
+    if (![url.scheme.lowercaseString isEqualToString:kDSURLScheme]) return NO;
+    NSString *host = url.host.lowercaseString ?: @"";
+    if ([host isEqualToString:@"refresh"] || [host isEqualToString:@"renew"]) {
+        [self ingestUSBStagedFilesIfNeeded];
+        [self appendLog:@"Nhận lệnh tự động hóa dopamine-s://refresh."];
+        if (![self isLoopbackVPNActive]) {
+            [self openLocalDevVPNOrStoreAndPendingRenew:YES];
+            return YES;
+        }
+        [self renewNowInteractive:NO forceFullReinstall:NO completion:^(BOOL ok, NSString *msg) {
+            [self postLocalNotificationWithTitle:ok ? @"Dopamine-S đã gia hạn 7 ngày" : @"Dopamine-S chưa gia hạn được"
+                                            body:msg];
+        }];
+        return YES;
+    }
+    return YES;
+}
+
+- (void)registerBackgroundTasks {
+    BGTaskScheduler *scheduler = [BGTaskScheduler sharedScheduler];
+    __weak typeof(self) weakSelf = self;
+    [scheduler registerForTaskWithIdentifier:kDSAppRefreshTaskID
+                                  usingQueue:nil
+                               launchHandler:^(__kindof BGTask * _Nonnull task) {
+        [weakSelf handleBackgroundTask:task budgetSeconds:22];
+    }];
+    [scheduler registerForTaskWithIdentifier:kDSProcessingTaskID
+                                  usingQueue:nil
+                               launchHandler:^(__kindof BGTask * _Nonnull task) {
+        [weakSelf handleBackgroundTask:task budgetSeconds:50];
+    }];
+}
+
+- (void)scheduleNextBackgroundCheck {
+    if (!self.dailyAutoRenewEnabled) return;
+    BGAppRefreshTaskRequest *req = [[BGAppRefreshTaskRequest alloc] initWithIdentifier:kDSAppRefreshTaskID];
+    req.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:6 * 3600];
+    NSError *err = nil;
+    [[BGTaskScheduler sharedScheduler] submitTaskRequest:req error:&err];
+}
+
+- (void)handleBackgroundTask:(BGTask *)task budgetSeconds:(int)budgetSeconds {
+    [self scheduleNextBackgroundCheck];
+    [self ingestUSBStagedFilesIfNeeded];
+
+    DORenewProfileStatus *st = [self currentProfileStatus];
+    if (st.isTrollStore || !self.dailyAutoRenewEnabled) {
+        [task setTaskCompletedWithSuccess:YES];
+        return;
+    }
+
+    int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
+    BOOL due = (self.lastRenewedUnix == 0) || ((now - self.lastRenewedUnix) >= 86400) || (st.hasProfile && st.remainingDays < 5.0);
+    if (!due) {
+        [task setTaskCompletedWithSuccess:YES];
+        return;
+    }
+
+    if (!self.hasPairingFile || self.savedAppleID.length == 0 || !self.hasSavedPassword) {
+        if (st.hasProfile && st.remainingDays <= 2.5) {
+            [self postLocalNotificationWithTitle:@"Dopamine-S sắp hết hạn chứng chỉ"
+                                            body:[NSString stringWithFormat:@"Còn %.1f ngày. Mở Dopamine-S để đăng nhập Apple ID và gia hạn.", st.remainingDays]];
+        }
+        [task setTaskCompletedWithSuccess:YES];
+        return;
+    }
+
+    if (![self isLoopbackVPNActive]) {
+        if (st.hasProfile && st.remainingDays <= 2.5) {
+            [self postLocalNotificationWithTitle:@"Cần bật LocalDevVPN để gia hạn Dopamine-S"
+                                            body:[NSString stringWithFormat:@"Dopamine-S còn %.1f ngày. Mở LocalDevVPN rồi mở Dopamine-S để gia hạn 7 ngày.", st.remainingDays]];
+        }
+        [task setTaskCompletedWithSuccess:YES];
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    task.expirationHandler = ^{
+        [weakSelf cancelCurrentOperation];
+    };
+
+    [self runRenewWithInteractive:NO forceFull:NO budgetSeconds:budgetSeconds completion:^(BOOL ok, NSString *msg) {
+        [weakSelf postLocalNotificationWithTitle:ok ? @"Dopamine-S đã tự gia hạn nền (7 ngày)" : @"Dopamine-S cần bạn mở để gia hạn"
+                                            body:msg];
+        [task setTaskCompletedWithSuccess:ok];
+    }];
+}
+
+- (void)postLocalNotificationWithTitle:(NSString *)title body:(NSString *)body {
+    UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+    content.title = title;
+    content.body = body;
+    content.sound = [UNNotificationSound defaultSound];
+    UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
+                                                                      content:content
+                                                                      trigger:nil];
+    [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:req withCompletionHandler:nil];
+}
+
+#pragma mark - Preferences & Independent Keychain
+
+- (BOOL)dailyAutoRenewEnabled {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:kPrefAutoRenewEnabled];
+}
+
+- (void)setDailyAutoRenewEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kPrefAutoRenewEnabled];
+    if (enabled) {
+        [self scheduleNextBackgroundCheck];
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+}
+
+- (nullable NSString *)savedAppleID {
+    return [[NSUserDefaults standardUserDefaults] stringForKey:kPrefAppleID];
+}
+
+- (void)setSavedAppleID:(nullable NSString *)appleID {
+    if (appleID.length > 0) {
+        [[NSUserDefaults standardUserDefaults] setObject:appleID forKey:kPrefAppleID];
+    } else {
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:kPrefAppleID];
+    }
+}
+
+- (nullable NSString *)readKeychainPassword {
+    NSDictionary *query = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: kDSKeychainService,
+        (__bridge id)kSecAttrAccount: kDSKeychainPasswordKey,
+        (__bridge id)kSecReturnData: @YES,
+        (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne,
+    };
+    CFTypeRef result = NULL;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+    if (status != errSecSuccess || !result) return nil;
+    NSData *data = (__bridge_transfer NSData *)result;
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+- (BOOL)hasSavedPassword {
+    return [self readKeychainPassword].length > 0;
+}
+
+- (void)saveAppleID:(NSString *)appleID password:(NSString *)password {
+    self.savedAppleID = [appleID stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSDictionary *delQuery = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: kDSKeychainService,
+        (__bridge id)kSecAttrAccount: kDSKeychainPasswordKey,
+    };
+    SecItemDelete((__bridge CFDictionaryRef)delQuery);
+    if (password.length > 0) {
+        NSData *pwData = [password dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *addQuery = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: kDSKeychainService,
+            (__bridge id)kSecAttrAccount: kDSKeychainPasswordKey,
+            (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            (__bridge id)kSecValueData: pwData,
+        };
+        SecItemAdd((__bridge CFDictionaryRef)addQuery, NULL);
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+}
+
+- (void)clearSavedCredentials {
+    self.savedAppleID = nil;
+    NSDictionary *delQuery = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: kDSKeychainService,
+        (__bridge id)kSecAttrAccount: kDSKeychainPasswordKey,
+    };
+    SecItemDelete((__bridge CFDictionaryRef)delQuery);
+    [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+}
+
+- (BOOL)hasPairingFile {
+    [self ingestUSBStagedFilesIfNeeded];
+    return [[NSFileManager defaultManager] fileExistsAtPath:[self pairingFilePath]];
+}
+
+- (NSString *)pairingModeLabel {
+    if (!self.hasPairingFile) return @"Chưa có file ghép nối (cần cài 1 lần qua USB)";
+    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:[self pairingFilePath]];
+    if (plist[@"HostCertificate"] && plist[@"DeviceCertificate"]) {
+        return @"Classic Lockdown (iOS 15–16 · 10.7.0.1:62078)";
+    }
+    return @"RemotePairing TLS-PSK (iOS 17–26 · 10.7.0.1)";
+}
+
+#pragma mark - Loopback VPN (LocalDevVPN / StosVPN)
+
+- (BOOL)isLoopbackVPNActive {
+    struct ifaddrs *head = NULL;
+    if (getifaddrs(&head) != 0 || !head) return NO;
+    BOOL found = NO;
+    for (struct ifaddrs *cur = head; cur != NULL; cur = cur->ifa_next) {
+        if (!cur->ifa_name || strncmp(cur->ifa_name, "utun", 4) != 0) continue;
+        if (!cur->ifa_addr || cur->ifa_addr->sa_family != AF_INET) continue;
+        if ((cur->ifa_flags & IFF_UP) == 0) continue;
+        char host[NI_MAXHOST] = {0};
+        if (getnameinfo(cur->ifa_addr, cur->ifa_addr->sa_len, host, sizeof(host), NULL, 0, NI_NUMERICHOST) == 0) {
+            if (strncmp(host, "10.7.", 5) == 0) {
+                found = YES;
+                break;
+            }
+        }
+    }
+    freeifaddrs(head);
+    return found;
+}
+
+- (BOOL)isLocalDevVPNInstalled {
+    NSURL *u = [NSURL URLWithString:@"localdevvpn://"];
+    return u ? [[UIApplication sharedApplication] canOpenURL:u] : NO;
+}
+
+- (void)openLocalDevVPNOrStoreAndPendingRenew:(BOOL)triggerRenewOnReturn {
+    if (triggerRenewOnReturn) {
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kPrefPendingVPNRenew];
+    }
+    NSURL *target = [self isLocalDevVPNInstalled]
+        ? [NSURL URLWithString:[NSString stringWithFormat:@"localdevvpn://enable?scheme=%@", kDSURLScheme]]
+        : [NSURL URLWithString:kDSLocalDevVPNStoreURL];
+    if (target) {
+        [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:nil];
+    }
+}
+
+#pragma mark - Rust Core Calls
+
+- (NSDictionary *)invokeCoreOp:(NSString *)op payload:(NSDictionary *)payload interactive:(BOOL)interactive {
+    NSData *reqData = [NSJSONSerialization dataWithJSONObject:payload ?: @{} options:0 error:nil];
+    NSString *reqStr = reqData ? [[NSString alloc] initWithData:reqData encoding:NSUTF8StringEncoding] : @"{}";
+    char *raw = ds_call(op.UTF8String,
+                        reqStr.UTF8String,
+                        ds_c_event_callback,
+                        interactive ? ds_c_prompt_callback : NULL,
+                        (__bridge void *)self);
+    if (!raw) {
+        return @{@"ok": @NO, @"error": @"Lõi Rust không trả về dữ liệu."};
+    }
+    NSData *respData = [NSData dataWithBytes:raw length:strlen(raw)];
+    ds_free(raw);
+    NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:respData options:0 error:nil];
+    return [dict isKindOfClass:[NSDictionary class]] ? dict : @{@"ok": @NO, @"error": @"Phản hồi JSON không hợp lệ."};
+}
+
+- (DORenewProfileStatus *)currentProfileStatus {
+    NSDictionary *res = [self invokeCoreOp:@"profile_status"
+                                   payload:@{@"bundle_path": [NSBundle mainBundle].bundlePath ?: @""}
+                               interactive:NO];
+    DORenewProfileStatus *st = [[DORenewProfileStatus alloc] init];
+    st.bundleID = [res[@"bundle_id"] isKindOfClass:[NSString class]] ? res[@"bundle_id"] : ([NSBundle mainBundle].bundleIdentifier ?: @"");
+    st.teamID = [res[@"team_id"] isKindOfClass:[NSString class]] ? res[@"team_id"] : @"";
+    st.applicationIdentifier = [res[@"application_identifier"] isKindOfClass:[NSString class]] ? res[@"application_identifier"] : @"";
+    st.profileUUID = [res[@"profile_uuid"] isKindOfClass:[NSString class]] ? res[@"profile_uuid"] : @"";
+    st.isTrollStore = [res[@"is_trollstore"] boolValue];
+    st.hasProfile = [res[@"has_profile"] boolValue];
+
+    int64_t embeddedExp = [res[@"expires_unix"] longLongValue];
+    int64_t fastExp = (int64_t)[[NSUserDefaults standardUserDefaults] doubleForKey:kPrefFastExpiresUnix];
+    int64_t effectiveExp = MAX(embeddedExp, fastExp);
+    st.expiresUnix = effectiveExp;
+
+    int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
+    if (effectiveExp > 0) {
+        st.hasProfile = YES;
+        st.isExpired = (now >= effectiveExp);
+        st.remainingDays = MAX(0.0, (double)(effectiveExp - now) / 86400.0);
+    }
+    return st;
+}
+
+- (void)probeDeviceWithCompletion:(void (^)(BOOL ok, NSString *message))completion {
+    [self ingestUSBStagedFilesIfNeeded];
+    dispatch_async(self.workerQueue, ^{
+        NSDictionary *res = [self invokeCoreOp:@"host_device"
+                                       payload:@{
+                                           @"host": @"10.7.0.1",
+                                           @"pairing_path": [self pairingFilePath],
+                                           @"budget_seconds": @20,
+                                       }
+                                   interactive:NO];
+        BOOL ok = [res[@"ok"] boolValue];
+        NSString *msg = nil;
+        if (ok && [res[@"device"] isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *d = res[@"device"];
+            msg = [NSString stringWithFormat:@"Kết nối OK: %@ (iOS %@ · %@)",
+                   d[@"name"] ?: @"iPhone/iPad",
+                   d[@"ios"] ?: @"?",
+                   d[@"mode"] ?: @"lockdown"];
+        } else {
+            msg = [res[@"error"] isKindOfClass:[NSString class]] ? res[@"error"] : @"Không kết nối được 10.7.0.1.";
+        }
+        [self appendLog:msg];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(ok, msg);
+        });
+    });
+}
+
+- (void)renewNowInteractive:(BOOL)interactive
+         forceFullReinstall:(BOOL)forceFull
+                 completion:(nullable void (^)(BOOL ok, NSString *message))completion {
+    [self runRenewWithInteractive:interactive forceFull:forceFull budgetSeconds:interactive ? 240 : 45 completion:completion];
+}
+
+- (void)runRenewWithInteractive:(BOOL)interactive
+                      forceFull:(BOOL)forceFull
+                  budgetSeconds:(int)budgetSeconds
+                     completion:(nullable void (^)(BOOL ok, NSString *message))completion {
+    if (self.isBusy) {
+        if (completion) completion(NO, @"Đang có tác vụ gia hạn chạy.");
+        return;
+    }
+    [self ingestUSBStagedFilesIfNeeded];
+
+    NSString *appleID = self.savedAppleID ?: @"";
+    NSString *password = [self readKeychainPassword] ?: @"";
+    if (appleID.length == 0 || password.length == 0) {
+        NSString *err = @"Chưa đăng nhập Apple ID trong mục Tự gia hạn.";
+        self.lastError = err;
+        if (completion) completion(NO, err);
+        return;
+    }
+    if (!self.hasPairingFile) {
+        NSString *err = @"Chưa có file ghép nối (pairing.plist). Hãy chạy bộ cài USB 1 lần trên máy tính.";
+        self.lastError = err;
+        if (completion) completion(NO, err);
+        return;
+    }
+
+    NSString *opID = NSUUID.UUID.UUIDString;
+    self.activeOpID = opID;
+    self.isBusy = YES;
+    self.lastError = nil;
+    self.progressStage = @"Đang khởi động gia hạn Dopamine-S…";
+    self.progressFraction = 0.02;
+    [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+
+    NSString *bundlePath = [NSBundle mainBundle].bundlePath ?: @"";
+    NSString *storageDir = [self privateStoragePath];
+    NSString *pairingPath = [self pairingFilePath];
+
+    dispatch_async(self.workerQueue, ^{
+        NSDictionary *req = @{
+            @"op_id": opID,
+            @"bundle_path": bundlePath,
+            @"storage_dir": storageDir,
+            @"pairing_path": pairingPath,
+            @"host": @"10.7.0.1",
+            @"apple_id": appleID,
+            @"password": password,
+            @"interactive": @(interactive),
+            @"force_full_reinstall": @(forceFull),
+            @"budget_seconds": @(budgetSeconds),
+        };
+        NSDictionary *res = [self invokeCoreOp:@"self_renew" payload:req interactive:interactive];
+        BOOL ok = [res[@"ok"] boolValue];
+        BOOL fast = [res[@"fast_refresh"] boolValue];
+        int64_t expUnix = [res[@"expires_unix"] longLongValue];
+        NSString *msg = nil;
+
+        if (ok) {
+            msg = fast
+                ? @"Gia hạn nhanh 7 ngày thành công (misagent — không cần khởi động lại app)."
+                : @"Đã ký lại đầy đủ và cài đè Dopamine-S (7 ngày) thành công!";
+        } else {
+            msg = [res[@"error"] isKindOfClass:[NSString class]] ? res[@"error"] : @"Gia hạn thất bại.";
+        }
+        [self appendLog:[NSString stringWithFormat:@"[%@] %@", ok ? @"OK" : @"ERR", msg]];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.isBusy = NO;
+            self.activeOpID = nil;
+            self.progressFraction = ok ? 1.0 : 0.0;
+            self.progressStage = msg;
+            if (ok) {
+                int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
+                self.lastRenewedUnix = now;
+                self.lastRenewWasFast = fast;
+                self.lastSuccessSummary = msg;
+                self.lastError = nil;
+                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+                [ud setDouble:(double)now forKey:kPrefLastRenewUnix];
+                [ud setBool:fast forKey:kPrefLastRenewFast];
+                [ud setObject:msg forKey:kPrefLastSuccessSummary];
+                if (expUnix > 0) {
+                    [ud setDouble:(double)expUnix forKey:kPrefFastExpiresUnix];
+                }
+            } else {
+                self.lastError = msg;
+            }
+            [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+            if (completion) completion(ok, msg);
+        });
+    });
+}
+
+- (void)cancelCurrentOperation {
+    NSString *opID = self.activeOpID;
+    if (opID.length > 0) {
+        ds_cancel(opID.UTF8String);
+    }
+}
+
+#pragma mark - Diagnostic Log
+
+- (void)appendLog:(NSString *)line {
+    if (line.length == 0) return;
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    NSString *entry = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], line];
+    NSString *path = [self logFilePath];
+    NSMutableString *existing = [NSMutableString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: [NSMutableString string];
+    [existing appendString:entry];
+    if (existing.length > 48000) {
+        [existing deleteCharactersInRange:NSMakeRange(0, existing.length - 32000)];
+    }
+    [existing writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSURL *url = [NSURL fileURLWithPath:path];
+    [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+}
+
+- (NSString *)readDiagnosticLog {
+    NSString *text = [NSString stringWithContentsOfFile:[self logFilePath] encoding:NSUTF8StringEncoding error:nil];
+    return text.length > 0 ? text : @"(Chưa có nhật ký gia hạn)";
+}
+
+@end

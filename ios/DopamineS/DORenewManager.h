@@ -1,0 +1,79 @@
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+extern NSNotificationName const DORenewStatusDidChangeNotification;
+
+@interface DORenewProfileStatus : NSObject
+@property (nonatomic, copy) NSString *bundleID;
+@property (nonatomic, copy) NSString *teamID;
+@property (nonatomic, copy) NSString *applicationIdentifier;
+@property (nonatomic, copy) NSString *profileUUID;
+@property (nonatomic, assign) BOOL isTrollStore;
+@property (nonatomic, assign) BOOL hasProfile;
+@property (nonatomic, assign) int64_t expiresUnix;
+@property (nonatomic, assign) double remainingDays;
+@property (nonatomic, assign) BOOL isExpired;
+@end
+
+@interface DORenewManager : NSObject
+
++ (instancetype)sharedManager;
+
+@property (nonatomic, readonly) BOOL isBusy;
+@property (nonatomic, readonly, copy) NSString *progressStage;
+@property (nonatomic, readonly) double progressFraction;
+@property (nonatomic, readonly, copy, nullable) NSString *lastError;
+@property (nonatomic, readonly, copy, nullable) NSString *lastSuccessSummary;
+@property (nonatomic, readonly) int64_t lastRenewedUnix;
+@property (nonatomic, readonly) BOOL lastRenewWasFast;
+
+@property (nonatomic, assign) BOOL dailyAutoRenewEnabled;
+@property (nonatomic, copy, nullable) NSString *savedAppleID;
+@property (nonatomic, readonly) BOOL hasSavedPassword;
+@property (nonatomic, readonly) BOOL hasPairingFile;
+@property (nonatomic, readonly, copy) NSString *pairingModeLabel;
+
+/// Called from DOAppDelegate didFinishLaunchingWithOptions.
+- (void)applicationDidFinishLaunching;
+
+/// Called from DOSceneDelegate sceneDidBecomeActive.
+- (void)applicationDidBecomeActive;
+
+/// Called from DOSceneDelegate openURLContexts (handles dopamine-s://refresh & LocalDevVPN callback).
+- (BOOL)handleIncomingURL:(NSURL *)url;
+
+/// Read current embedded profile + last fast-renewed expiry.
+- (DORenewProfileStatus *)currentProfileStatus;
+
+/// Loopback VPN (10.7.0.1 via LocalDevVPN / StosVPN) helpers.
+- (BOOL)isLoopbackVPNActive;
+- (BOOL)isLocalDevVPNInstalled;
+- (void)openLocalDevVPNOrStoreAndPendingRenew:(BOOL)triggerRenewOnReturn;
+
+/// Save / clear Apple ID credentials in independent Dopamine-S Keychain.
+- (void)saveAppleID:(NSString *)appleID password:(NSString *)password;
+- (void)clearSavedCredentials;
+
+/// Probe 10.7.0.1 device over Classic Lockdown (iOS 15-16) or RemotePairing (iOS 17-26).
+- (void)probeDeviceWithCompletion:(void (^)(BOOL ok, NSString *message))completion;
+
+/// Run standalone 1-slot self-renewal.
+- (void)renewNowInteractive:(BOOL)interactive
+         forceFullReinstall:(BOOL)forceFull
+                 completion:(nullable void (^)(BOOL ok, NSString *message))completion;
+
+/// Cancel active operation.
+- (void)cancelCurrentOperation;
+
+/// Diagnostic logs (stored outside Documents and excluded from backup).
+- (NSString *)readDiagnosticLog;
+- (void)appendLog:(NSString *)line;
+
+/// Host view controller used to present 2FA / revoke-cert prompts during interactive renewal.
+@property (nonatomic, weak, nullable) UIViewController *presenterViewController;
+
+@end
+
+NS_ASSUME_NONNULL_END

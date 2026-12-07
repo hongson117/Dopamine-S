@@ -1,0 +1,412 @@
+#import "DORenewViewController.h"
+#import "DORenewManager.h"
+
+@interface DORenewViewController ()
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, strong) UIStackView *stackView;
+
+@property (nonatomic, strong) UILabel *expiryHeadlineLabel;
+@property (nonatomic, strong) UILabel *identityDetailLabel;
+@property (nonatomic, strong) UILabel *vpnStatusLabel;
+@property (nonatomic, strong) UILabel *pairingStatusLabel;
+@property (nonatomic, strong) UILabel *appleIDLabel;
+@property (nonatomic, strong) UILabel *progressLabel;
+@property (nonatomic, strong) UIProgressView *progressBar;
+@property (nonatomic, strong) UIButton *renewNowButton;
+@property (nonatomic, strong) UIButton *fullResignButton;
+@property (nonatomic, strong) UIButton *vpnButton;
+@property (nonatomic, strong) UISwitch *dailySwitch;
+@end
+
+@implementation DORenewViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Tự gia hạn Dopamine-S";
+    self.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.11 alpha:1.0];
+
+    [self setupLayout];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(refreshUI)
+                                                 name:DORenewStatusDidChangeNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(refreshUI)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.navigationController setNavigationBarHidden:NO animated:animated];
+    self.navigationController.navigationBar.tintColor = [UIColor whiteColor];
+    self.navigationController.navigationBar.titleTextAttributes = @{NSForegroundColorAttributeName: [UIColor whiteColor]};
+    [DORenewManager sharedManager].presenterViewController = self;
+    [self refreshUI];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController) {
+        [self.navigationController setNavigationBarHidden:YES animated:animated];
+    }
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (UIView *)makeGlassCardWithStack:(UIStackView * __autoreleasing *)outStack {
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    card.layer.cornerRadius = 16;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+
+    UIStackView *inner = [[UIStackView alloc] init];
+    inner.translatesAutoresizingMaskIntoConstraints = NO;
+    inner.axis = UILayoutConstraintAxisVertical;
+    inner.spacing = 8;
+    [card addSubview:inner];
+    [NSLayoutConstraint activateConstraints:@[
+        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:14],
+        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14],
+        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+    ]];
+    if (outStack) *outStack = inner;
+    return card;
+}
+
+- (UIButton *)makeButtonWithTitle:(NSString *)title color:(UIColor *)color action:(SEL)sel {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn setTitle:title forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    btn.backgroundColor = color;
+    btn.layer.cornerRadius = 12;
+    [btn.heightAnchor constraintEqualToConstant:46].active = YES;
+    [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (void)setupLayout {
+    self.scrollView = [[UIScrollView alloc] init];
+    self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scrollView.alwaysBounceVertical = YES;
+    [self.view addSubview:self.scrollView];
+
+    self.stackView = [[UIStackView alloc] init];
+    self.stackView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.stackView.axis = UILayoutConstraintAxisVertical;
+    self.stackView.spacing = 14;
+    [self.scrollView addSubview:self.stackView];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scrollView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.scrollView.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],
+        [self.scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+
+        [self.stackView.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:16],
+        [self.stackView.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor constant:-24],
+        [self.stackView.centerXAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.centerXAnchor],
+        [self.stackView.widthAnchor constraintLessThanOrEqualToConstant:520],
+    ]];
+    NSLayoutConstraint *widthFill = [self.stackView.widthAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.widthAnchor constant:-32];
+    widthFill.priority = UILayoutPriorityDefaultHigh;
+    widthFill.active = YES;
+
+    // 1. Certificate / Profile Status Card
+    UIStackView *statusInner = nil;
+    UIView *statusCard = [self makeGlassCardWithStack:&statusInner];
+    self.expiryHeadlineLabel = [[UILabel alloc] init];
+    self.expiryHeadlineLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
+    self.expiryHeadlineLabel.textColor = [UIColor whiteColor];
+    self.expiryHeadlineLabel.numberOfLines = 0;
+
+    self.identityDetailLabel = [[UILabel alloc] init];
+    self.identityDetailLabel.font = [UIFont systemFontOfSize:13];
+    self.identityDetailLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+    self.identityDetailLabel.numberOfLines = 0;
+
+    [statusInner addArrangedSubview:self.expiryHeadlineLabel];
+    [statusInner addArrangedSubview:self.identityDetailLabel];
+    [self.stackView addArrangedSubview:statusCard];
+
+    // 2. VPN & Pairing Card
+    UIStackView *vpnInner = nil;
+    UIView *vpnCard = [self makeGlassCardWithStack:&vpnInner];
+    self.vpnStatusLabel = [[UILabel alloc] init];
+    self.vpnStatusLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    self.vpnStatusLabel.textColor = [UIColor whiteColor];
+    self.vpnStatusLabel.numberOfLines = 0;
+
+    self.pairingStatusLabel = [[UILabel alloc] init];
+    self.pairingStatusLabel.font = [UIFont systemFontOfSize:13];
+    self.pairingStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+    self.pairingStatusLabel.numberOfLines = 0;
+
+    self.vpnButton = [self makeButtonWithTitle:@"Bật LocalDevVPN (10.7.0.1)"
+                                         color:[UIColor colorWithRed:0.15 green:0.46 blue:0.86 alpha:1.0]
+                                        action:@selector(didTapVPNButton)];
+    UIButton *probeBtn = [self makeButtonWithTitle:@"Kiểm tra kết nối 10.7.0.1"
+                                             color:[UIColor colorWithWhite:1.0 alpha:0.14]
+                                            action:@selector(didTapProbe)];
+    [vpnInner addArrangedSubview:self.vpnStatusLabel];
+    [vpnInner addArrangedSubview:self.pairingStatusLabel];
+    [vpnInner addArrangedSubview:self.vpnButton];
+    [vpnInner addArrangedSubview:probeBtn];
+    [self.stackView addArrangedSubview:vpnCard];
+
+    // 3. Renew Actions & Progress Card
+    UIStackView *actionInner = nil;
+    UIView *actionCard = [self makeGlassCardWithStack:&actionInner];
+    self.progressLabel = [[UILabel alloc] init];
+    self.progressLabel.font = [UIFont systemFontOfSize:13];
+    self.progressLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+    self.progressLabel.numberOfLines = 0;
+
+    self.progressBar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    self.progressBar.progressTintColor = [UIColor colorWithRed:0.18 green:0.78 blue:0.52 alpha:1.0];
+    self.progressBar.trackTintColor = [UIColor colorWithWhite:1.0 alpha:0.15];
+
+    self.renewNowButton = [self makeButtonWithTitle:@"Gia hạn ngay (+7 ngày)"
+                                              color:[UIColor colorWithRed:0.13 green:0.65 blue:0.45 alpha:1.0]
+                                             action:@selector(didTapRenewNow)];
+    self.fullResignButton = [self makeButtonWithTitle:@"Ký lại & cài đè đầy đủ (Full Re-sign)"
+                                                color:[UIColor colorWithWhite:1.0 alpha:0.14]
+                                               action:@selector(didTapFullResign)];
+    [actionInner addArrangedSubview:self.progressLabel];
+    [actionInner addArrangedSubview:self.progressBar];
+    [actionInner addArrangedSubview:self.renewNowButton];
+    [actionInner addArrangedSubview:self.fullResignButton];
+    [self.stackView addArrangedSubview:actionCard];
+
+    // 4. Daily Automation & Apple ID Card
+    UIStackView *cfgInner = nil;
+    UIView *cfgCard = [self makeGlassCardWithStack:&cfgInner];
+
+    UIStackView *switchRow = [[UIStackView alloc] init];
+    switchRow.axis = UILayoutConstraintAxisHorizontal;
+    switchRow.alignment = UIStackViewAlignmentCenter;
+    UILabel *dailyLbl = [[UILabel alloc] init];
+    dailyLbl.text = @"Tự gia hạn hàng ngày (24h)";
+    dailyLbl.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    dailyLbl.textColor = [UIColor whiteColor];
+    self.dailySwitch = [[UISwitch alloc] init];
+    [self.dailySwitch addTarget:self action:@selector(didToggleDailySwitch:) forControlEvents:UIControlEventValueChanged];
+    [switchRow addArrangedSubview:dailyLbl];
+    [switchRow addArrangedSubview:self.dailySwitch];
+
+    self.appleIDLabel = [[UILabel alloc] init];
+    self.appleIDLabel.font = [UIFont systemFontOfSize:13];
+    self.appleIDLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+    self.appleIDLabel.numberOfLines = 0;
+
+    UIButton *acctBtn = [self makeButtonWithTitle:@"Đăng nhập / Đổi Apple ID ký"
+                                            color:[UIColor colorWithWhite:1.0 alpha:0.14]
+                                           action:@selector(didTapAppleID)];
+    UIButton *shortcutBtn = [self makeButtonWithTitle:@"Hướng dẫn Tự động hóa hàng ngày (Phím tắt)"
+                                                color:[UIColor colorWithWhite:1.0 alpha:0.12]
+                                               action:@selector(didTapShortcutsGuide)];
+    UIButton *logBtn = [self makeButtonWithTitle:@"Xem nhật ký gia hạn"
+                                           color:[UIColor colorWithWhite:1.0 alpha:0.10]
+                                          action:@selector(didTapViewLogs)];
+
+    [cfgInner addArrangedSubview:switchRow];
+    [cfgInner addArrangedSubview:self.appleIDLabel];
+    [cfgInner addArrangedSubview:acctBtn];
+    [cfgInner addArrangedSubview:shortcutBtn];
+    [cfgInner addArrangedSubview:logBtn];
+    [self.stackView addArrangedSubview:cfgCard];
+}
+
+- (void)refreshUI {
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    DORenewProfileStatus *st = [mgr currentProfileStatus];
+
+    if (st.isTrollStore) {
+        self.expiryHeadlineLabel.text = @"TrollStore · Vĩnh viễn (Không hết hạn)";
+        self.expiryHeadlineLabel.textColor = [UIColor colorWithRed:0.30 green:0.88 blue:0.56 alpha:1.0];
+    } else if (st.hasProfile) {
+        int days = (int)floor(st.remainingDays);
+        int hours = (int)floor((st.remainingDays - days) * 24.0);
+        if (st.isExpired) {
+            self.expiryHeadlineLabel.text = @"Chứng chỉ đã hết hạn · Cần gia hạn";
+            self.expiryHeadlineLabel.textColor = [UIColor systemRedColor];
+        } else {
+            self.expiryHeadlineLabel.text = [NSString stringWithFormat:@"Còn %d ngày %d giờ", days, hours];
+            self.expiryHeadlineLabel.textColor = (st.remainingDays < 2.0)
+                ? [UIColor systemOrangeColor]
+                : [UIColor colorWithRed:0.30 green:0.88 blue:0.56 alpha:1.0];
+        }
+    } else {
+        self.expiryHeadlineLabel.text = @"Bản chưa nhúng profile (Ad-Hoc / Debug)";
+        self.expiryHeadlineLabel.textColor = [UIColor systemYellowColor];
+    }
+
+    NSString *lastRenewLine = @"Lần gia hạn gần nhất: chưa có";
+    if (mgr.lastRenewedUnix > 0) {
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateFormat = @"HH:mm dd/MM/yyyy";
+        NSString *ts = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)mgr.lastRenewedUnix]];
+        lastRenewLine = [NSString stringWithFormat:@"Gia hạn gần nhất: %@ (%@)",
+                         ts, mgr.lastRenewWasFast ? @"nhanh misagent" : @"ký lại đầy đủ"];
+    }
+    self.identityDetailLabel.text = [NSString stringWithFormat:@"Bundle ID: %@\nTeam ID: %@\n%@",
+                                     st.bundleID.length > 0 ? st.bundleID : @"?",
+                                     st.teamID.length > 0 ? st.teamID : @"(trống)",
+                                     lastRenewLine];
+
+    BOOL vpnUp = [mgr isLoopbackVPNActive];
+    self.vpnStatusLabel.text = vpnUp
+        ? @"LocalDevVPN (10.7.0.1): ĐANG BẬT ✓"
+        : @"LocalDevVPN (10.7.0.1): CHƯA BẬT";
+    self.vpnStatusLabel.textColor = vpnUp
+        ? [UIColor colorWithRed:0.30 green:0.88 blue:0.56 alpha:1.0]
+        : [UIColor systemOrangeColor];
+    self.pairingStatusLabel.text = [NSString stringWithFormat:@"Ghép nối: %@", mgr.pairingModeLabel];
+
+    NSString *vpnTitle = [mgr isLocalDevVPNInstalled]
+        ? (vpnUp ? @"Mở lại LocalDevVPN" : @"Bật LocalDevVPN (10.7.0.1)")
+        : @"Tải LocalDevVPN trên App Store (iOS 14+)";
+    [self.vpnButton setTitle:vpnTitle forState:UIControlStateNormal];
+
+    self.dailySwitch.on = mgr.dailyAutoRenewEnabled;
+    if (mgr.savedAppleID.length > 0 && mgr.hasSavedPassword) {
+        self.appleIDLabel.text = [NSString stringWithFormat:@"Apple ID: %@ (đã lưu Keychain riêng)", mgr.savedAppleID];
+    } else if (mgr.savedAppleID.length > 0) {
+        self.appleIDLabel.text = [NSString stringWithFormat:@"Apple ID: %@ (chưa lưu mật khẩu — bấm để nhập)", mgr.savedAppleID];
+    } else {
+        self.appleIDLabel.text = @"Apple ID: Chưa đăng nhập (dùng đúng Apple ID đã cài qua USB)";
+    }
+
+    self.progressBar.hidden = !mgr.isBusy;
+    self.progressBar.progress = (float)mgr.progressFraction;
+    if (mgr.isBusy) {
+        self.progressLabel.text = mgr.progressStage.length > 0 ? mgr.progressStage : @"Đang xử lý…";
+        [self.renewNowButton setTitle:@"Hủy đang gia hạn" forState:UIControlStateNormal];
+        self.renewNowButton.backgroundColor = [UIColor systemRedColor];
+        self.fullResignButton.enabled = NO;
+    } else {
+        self.progressLabel.text = mgr.lastError.length > 0
+            ? [NSString stringWithFormat:@"Lỗi gần nhất: %@", mgr.lastError]
+            : (mgr.lastSuccessSummary ?: @"Sẵn sàng gia hạn nhanh (~2 giây) hoặc ký lại đầy đủ qua LocalDevVPN.");
+        [self.renewNowButton setTitle:@"Gia hạn ngay (+7 ngày)" forState:UIControlStateNormal];
+        self.renewNowButton.backgroundColor = [UIColor colorWithRed:0.13 green:0.65 blue:0.45 alpha:1.0];
+        self.fullResignButton.enabled = YES;
+    }
+}
+
+#pragma mark - Actions
+
+- (void)didTapVPNButton {
+    [[DORenewManager sharedManager] openLocalDevVPNOrStoreAndPendingRenew:NO];
+}
+
+- (void)didTapProbe {
+    self.progressLabel.text = @"Đang kiểm tra 10.7.0.1…";
+    [[DORenewManager sharedManager] probeDeviceWithCompletion:^(BOOL ok, NSString *message) {
+        [self showAlertTitle:ok ? @"Kết nối thành công" : @"Chưa kết nối được" message:message];
+        [self refreshUI];
+    }];
+}
+
+- (void)didTapRenewNow {
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    if (mgr.isBusy) {
+        [mgr cancelCurrentOperation];
+        return;
+    }
+    if (![mgr isLoopbackVPNActive]) {
+        [mgr openLocalDevVPNOrStoreAndPendingRenew:YES];
+        return;
+    }
+    [mgr renewNowInteractive:YES forceFullReinstall:NO completion:^(BOOL ok, NSString *message) {
+        [self showAlertTitle:ok ? @"Gia hạn thành công" : @"Gia hạn chưa hoàn tất" message:message];
+        [self refreshUI];
+    }];
+}
+
+- (void)didTapFullResign {
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    if (mgr.isBusy) return;
+    if (![mgr isLoopbackVPNActive]) {
+        [mgr openLocalDevVPNOrStoreAndPendingRenew:YES];
+        return;
+    }
+    [mgr renewNowInteractive:YES forceFullReinstall:YES completion:^(BOOL ok, NSString *message) {
+        [self showAlertTitle:ok ? @"Ký lại đầy đủ thành công" : @"Ký lại thất bại" message:message];
+        [self refreshUI];
+    }];
+}
+
+- (void)didToggleDailySwitch:(UISwitch *)sender {
+    [DORenewManager sharedManager].dailyAutoRenewEnabled = sender.isOn;
+}
+
+- (void)didTapAppleID {
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Apple ID gia hạn Dopamine-S"
+                                                                message:@"Nhập đúng Apple ID đã dùng trong bộ cài USB (lưu trong Keychain riêng của Dopamine-S)."
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"email@icloud.com";
+        tf.keyboardType = UIKeyboardTypeEmailAddress;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.text = mgr.savedAppleID ?: @"";
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Mật khẩu Apple ID";
+        tf.secureTextEntry = YES;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Xóa tài khoản" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [mgr clearSavedCredentials];
+        [self refreshUI];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *email = ac.textFields[0].text ?: @"";
+        NSString *pw = ac.textFields[1].text ?: @"";
+        if (email.length > 0 && pw.length > 0) {
+            [mgr saveAppleID:email password:pw];
+            [self refreshUI];
+        }
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)didTapShortcutsGuide {
+    NSString *guide =
+        @"Để iPhone/iPad tự gia hạn mỗi ngày ổn định nhất (kể cả trên iOS 15–16):\n\n"
+        @"1. Mở app Phím tắt (Shortcuts) → Tự động hóa → dấu (+) → Thời gian trong ngày (ví dụ 03:00 hàng ngày, chọn Chạy ngay lập tức).\n"
+        @"2. Thêm tác vụ: Mở URL (Open URLs) → nhập: localdevvpn://enable?scheme=dopamine-s\n"
+        @"3. Chờ 3 giây (Wait 3 seconds) → thêm tác vụ Mở URL: dopamine-s://refresh\n\n"
+        @"Khi chạy, Dopamine-S tự bật LocalDevVPN, gia hạn nhanh 7 ngày trong ~2 giây qua misagent và thông báo kết quả.";
+    [self showAlertTitle:@"Tự động hóa hàng ngày" message:guide];
+}
+
+- (void)didTapViewLogs {
+    NSString *logs = [[DORenewManager sharedManager] readDiagnosticLog];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Nhật ký gia hạn"
+                                                                message:logs
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [UIPasteboard generalPasteboard].string = logs;
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)showAlertTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                message:message
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+@end

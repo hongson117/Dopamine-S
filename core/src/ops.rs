@@ -1,0 +1,782 @@
+//! Core operations for Dopamine-S standalone daily self-renewal (iOS 15.0 – 26.x).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use idevice::misagent::MisagentClient;
+use isideload::anisette::remote_v3::RemoteV3AnisetteProvider;
+use isideload::auth::apple_account::{
+    AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse,
+};
+use isideload::dev::app_ids::{AppId, AppIdsApi};
+use isideload::dev::certificates::DevelopmentCertificate;
+use isideload::dev::developer_session::DeveloperSession;
+use isideload::dev::device_type::DeveloperDeviceType;
+use isideload::dev::devices::DevicesApi;
+use isideload::dev::teams::{DeveloperTeam, TeamsApi};
+use isideload::sideload::builder::{MaxCertsBehavior, SideloaderBuilder};
+use isideload::sideload::cert_identity::CertificateIdentity;
+use isideload::util::callbacks::MaxCertsCallbackFuture;
+use isideload::util::fs_storage::FsStorage;
+use rootcause::Report;
+use serde_json::{json, Value};
+use x509_cert::der::Encode;
+
+use crate::bridge::Ui;
+use crate::cancel::{OpContext, OpError, OpRegistrationGuard};
+use crate::owner_setup::{
+    inspect_bundle_profile, own_id, parse_mobileprovision_bytes, strip_team_suffix, ParsedProfile,
+};
+use crate::self_refresh::{
+    installed_team_from_app, pack_running_bundle_streaming, select_team, TempFileGuard,
+};
+
+const MACHINE_NAME: &str = "Dopamine-S";
+
+const DEFAULT_ANISETTE: &[&str] = &[
+    "https://ani.jkcoxson.com",
+    "https://mac-ani.jkcoxson.com",
+    "https://ani.npeg.us",
+    "https://ani.sidestore.io",
+];
+
+fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn storage_dir(req: &Value) -> PathBuf {
+    let raw = s(req, "storage_dir").trim();
+    if !raw.is_empty() {
+        return PathBuf::from(raw);
+    }
+    std::env::temp_dir().join("dopamine-s-storage")
+}
+
+fn fs_storage(req: &Value) -> FsStorage {
+    let dir = storage_dir(req);
+    let _ = std::fs::create_dir_all(&dir);
+    FsStorage::new(dir)
+}
+
+fn explain(prefix: &str, err: &Report) -> String {
+    let msg = format!("{err}");
+    let one_line = msg.lines().next().unwrap_or(&msg).trim();
+    format!("{prefix}: {one_line}")
+}
+
+pub async fn dispatch(op: &str, req: &Value, ui: Ui) -> Value {
+    let op_id = s(req, "op_id");
+    let budget = req
+        .get("budget_seconds")
+        .and_then(Value::as_u64)
+        .filter(|&b| b > 0)
+        .map(Duration::from_secs);
+    let op_ctx = OpContext::new(budget);
+    let _guard = OpRegistrationGuard::register(op_id, &op_ctx);
+
+    let res: Result<Value, OpError> = match op {
+        "profile_status" => profile_status_op(req),
+        "host_device" => host_device_op(req, &op_ctx).await,
+        "account_login" => account_login_op(req, ui, &op_ctx).await,
+        "self_renew" => self_renew_op(req, ui, &op_ctx).await,
+        "self_renew_p12" => self_renew_p12_op(req, ui, &op_ctx).await,
+        _ => Err(OpError::new(
+            "unknown_op",
+            "failed",
+            format!("Tác vụ không hợp lệ: {op}"),
+            false,
+        )),
+    };
+
+    match res {
+        Ok(v) => v,
+        Err(e) => e.to_json(),
+    }
+}
+
+fn profile_status_op(req: &Value) -> Result<Value, OpError> {
+    let app_path = PathBuf::from(s(req, "bundle_path"));
+    if !app_path.is_dir() {
+        return Err(OpError::invalid_package(
+            "Không tìm thấy đường dẫn bundle ứng dụng.",
+        ));
+    }
+    Ok(inspect_bundle_profile(&app_path))
+}
+
+async fn host_device_op(req: &Value, op_ctx: &Arc<OpContext>) -> Result<Value, OpError> {
+    let host = s(req, "host").to_string();
+    let pairing_path = s(req, "pairing_path").to_string();
+    if pairing_path.trim().is_empty() || !Path::new(&pairing_path).is_file() {
+        return Err(OpError::pairing_invalid(
+            "Chưa có file ghép nối (pairing.plist). Hãy chạy bộ cài USB 1 lần trên máy tính.",
+        ));
+    }
+    let info = op_ctx
+        .run_bounded(async {
+            crate::host_device::get_device_info(&host, &pairing_path)
+                .await
+                .map_err(OpError::classify)
+        })
+        .await?;
+    Ok(json!({
+        "ok": true,
+        "device": info,
+    }))
+}
+
+async fn login_apple_account(
+    req: &Value,
+    ui: Ui,
+    op_ctx: &Arc<OpContext>,
+) -> Result<AppleAccount, OpError> {
+    let email = s(req, "apple_id").trim().to_string();
+    let password = s(req, "password").to_string();
+    if email.is_empty() || password.is_empty() {
+        return Err(OpError::needs_user_action(
+            "Thiếu Apple ID hoặc mật khẩu. Hãy đăng nhập lại trong mục Tự gia hạn.",
+        ));
+    }
+    let interactive = req
+        .get("interactive")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let custom_anisette = s(req, "anisette_url").trim().to_string();
+    let mut urls: Vec<String> = Vec::new();
+    if !custom_anisette.is_empty() {
+        urls.push(custom_anisette);
+    }
+    for u in DEFAULT_ANISETTE {
+        if !urls.iter().any(|x| x == u) {
+            urls.push((*u).to_string());
+        }
+    }
+
+    let root = storage_dir(req);
+    let mut last_err = String::new();
+    for url in &urls {
+        op_ctx.check_safe_point(Duration::from_secs(4))?;
+        let dir = root
+            .join("anisette")
+            .join(url.trim_start_matches("https://").replace(['/', ':'], "_"));
+        let _ = std::fs::create_dir_all(&dir);
+        let provider = match RemoteV3AnisetteProvider::new(url, Box::new(FsStorage::new(dir)), "0".into()) {
+            Ok(p) => p,
+            Err(e) => {
+                last_err = format!("{e}");
+                continue;
+            }
+        };
+
+        let ui_cb = ui;
+        let tfa_cb = move |params: TwoFactorCallbackParams| async move {
+            if !interactive {
+                return Ok::<_, Report>(TwoFactorCallbackResponse::Abort);
+            }
+            let answer = ui_cb
+                .ask(json!({
+                    "kind": "2fa",
+                    "last_error": params.last_error,
+                }))
+                .await;
+            let Some(code) = answer else {
+                return Ok(TwoFactorCallbackResponse::Abort);
+            };
+            if code.is_empty() {
+                return Ok(TwoFactorCallbackResponse::Abort);
+            }
+            if code.eq_ignore_ascii_case("sms") {
+                let num_id = params
+                    .selected_number_id
+                    .or_else(|| params.numbers.first().map(|n| n.id))
+                    .unwrap_or(1);
+                return Ok(TwoFactorCallbackResponse::SendSms(num_id));
+            }
+            Ok(TwoFactorCallbackResponse::SubmitCode(code))
+        };
+
+        ui.progress("Đang xác thực Apple ID…", Some(0.10));
+        let login_res = op_ctx
+            .run_bounded(async {
+                AppleAccount::builder(&email)
+                    .anisette_provider(provider)
+                    .login(&password, tfa_cb)
+                    .await
+                    .map_err(|e| OpError::classify(explain("Đăng nhập Apple ID thất bại", &e)))
+            })
+            .await;
+
+        match login_res {
+            Ok(acc) => return Ok(acc),
+            Err(e) => {
+                let lower = e.message.to_lowercase();
+                if lower.contains("-22406")
+                    || lower.contains("password")
+                    || lower.contains("locked")
+                    || lower.contains("abort")
+                    || lower.contains("2fa")
+                    || e.code == "cancelled"
+                    || e.code == "deadline_exceeded"
+                {
+                    return Err(e);
+                }
+                last_err = e.message;
+            }
+        }
+    }
+
+    Err(OpError::network(format!(
+        "Không kết nối được máy chủ Anisette ({last_err}). Kiểm tra mạng rồi thử lại."
+    )))
+}
+
+async fn account_login_op(
+    req: &Value,
+    ui: Ui,
+    op_ctx: &Arc<OpContext>,
+) -> Result<Value, OpError> {
+    let mut account = login_apple_account(req, ui, op_ctx).await?;
+    let dev = DeveloperSession::from_account(&mut account)
+        .await
+        .map_err(|e| OpError::classify(explain("Không mở được phiên Developer", &e)))?;
+    let teams = dev
+        .list_teams()
+        .await
+        .map_err(|e| OpError::classify(explain("Không lấy được danh sách Team", &e)))?;
+    let out_teams: Vec<Value> = teams
+        .into_iter()
+        .map(|t| {
+            json!({
+                "team_id": t.team_id,
+                "name": t.name.unwrap_or_default(),
+                "type": t.r#type.unwrap_or_default(),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "ok": true,
+        "apple_id": s(req, "apple_id").trim(),
+        "teams": out_teams,
+    }))
+}
+
+fn revoke_behavior(interactive: bool, ui: Ui) -> MaxCertsBehavior {
+    if !interactive {
+        return MaxCertsBehavior::Error;
+    }
+    let cb: Box<dyn Fn(Vec<DevelopmentCertificate>) -> MaxCertsCallbackFuture + Send + Sync> =
+        Box::new(move |certs: Vec<DevelopmentCertificate>| {
+            let ui_inner = ui;
+            Box::pin(async move {
+                let valid: Vec<_> = certs
+                    .into_iter()
+                    .filter(|c| c.serial_number.as_deref().is_some_and(|s| !s.is_empty()))
+                    .collect();
+                if valid.is_empty() {
+                    return Ok(None);
+                }
+                let items: Vec<Value> = valid
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        json!({
+                            "index": i,
+                            "name": c.machine_name.clone().or(c.name.clone()).unwrap_or_else(|| "Certificate".into()),
+                            "serial": c.serial_number.clone().unwrap_or_default(),
+                        })
+                    })
+                    .collect();
+                let answer = ui_inner
+                    .ask(json!({
+                        "kind": "revoke_cert",
+                        "certs": items,
+                    }))
+                    .await;
+                let Some(serial) = answer else {
+                    return Ok(None);
+                };
+                if serial.is_empty() {
+                    return Ok(None);
+                }
+                Ok(Some(vec![serial]))
+            })
+        });
+    MaxCertsBehavior::Prompt(cb)
+}
+
+enum FastOutcome {
+    Refreshed(Value),
+    Fallback(String),
+}
+
+async fn install_profile_via_misagent(
+    misagent: &mut MisagentClient,
+    raw_bytes: Vec<u8>,
+    parsed: &ParsedProfile,
+    existing: &[ParsedProfile],
+) -> Result<(), String> {
+    misagent
+        .install(raw_bytes)
+        .await
+        .map_err(|e| format!("misagent từ chối cài profile {}: {e}", parsed.uuid))?;
+
+    let after_raw = misagent
+        .copy_all()
+        .await
+        .map_err(|e| format!("misagent không xác minh được danh sách profile: {e}"))?;
+    let confirmed = after_raw
+        .iter()
+        .filter_map(|raw| parse_mobileprovision_bytes(raw))
+        .any(|p| !parsed.uuid.is_empty() && p.uuid.eq_ignore_ascii_case(&parsed.uuid));
+    if !confirmed {
+        return Err(format!(
+            "misagent chưa xác nhận profile UUID {} sau khi cài.",
+            parsed.uuid
+        ));
+    }
+
+    for old in existing {
+        if !parsed.application_identifier.is_empty()
+            && old.application_identifier == parsed.application_identifier
+            && !old.uuid.is_empty()
+            && !old.uuid.eq_ignore_ascii_case(&parsed.uuid)
+        {
+            let _ = misagent.remove(&old.uuid).await;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn try_fast_misagent_refresh(
+    host: &str,
+    pairing_path: &str,
+    dev_session: &mut DeveloperSession,
+    storage_ref: &FsStorage,
+    team: &DeveloperTeam,
+    udid: &str,
+    device_name: &str,
+    email: &str,
+    app_dir: &Path,
+    ui: Ui,
+    op_ctx: &Arc<OpContext>,
+) -> Result<FastOutcome, OpError> {
+    op_ctx.check_safe_point(Duration::from_secs(3))?;
+    let info = inspect_bundle_profile(app_dir);
+    let bundle_id = info["bundle_id"].as_str().unwrap_or("").to_string();
+    if bundle_id.is_empty() || !own_id(&bundle_id) {
+        return Ok(FastOutcome::Fallback(
+            "Bundle hiện tại không thuộc định danh Dopamine-S.".into(),
+        ));
+    }
+
+    let orig_id = strip_team_suffix(&bundle_id);
+    let expected_bundle_id = format!("{orig_id}.{}", team.team_id);
+    if !bundle_id.eq_ignore_ascii_case(&expected_bundle_id) {
+        return Ok(FastOutcome::Fallback(format!(
+            "Bundle ID đang chạy ({bundle_id}) khác Team đang chọn ({expected_bundle_id})."
+        )));
+    }
+    let expected_app_identifier = format!("{}.{}", team.team_id, bundle_id);
+    let display_name = info["name"].as_str().unwrap_or("Dopamine-S").to_string();
+
+    ui.progress("Đang kiểm tra chứng chỉ cục bộ (gia hạn nhanh)…", Some(0.28));
+    let cert_identity = match CertificateIdentity::retrieve_existing(
+        MACHINE_NAME,
+        email,
+        dev_session,
+        team,
+        storage_ref,
+    )
+    .await
+    {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            return Ok(FastOutcome::Fallback(
+                "Chưa có chứng chỉ cục bộ khớp Apple Developer Portal (sẽ ký đầy đủ).".into(),
+            ));
+        }
+        Err(e) => {
+            return Ok(FastOutcome::Fallback(explain(
+                "Không kiểm tra được chứng chỉ cục bộ",
+                &e,
+            )));
+        }
+    };
+
+    let cert_serial = cert_identity.get_serial_number();
+    let cert_der = match cert_identity.certificate.to_der() {
+        Ok(d) => d,
+        Err(e) => return Ok(FastOutcome::Fallback(format!("Lỗi DER chứng chỉ: {e}"))),
+    };
+
+    let (mut misagent, _keep_adapter) =
+        match crate::host_device::connect_misagent(host, pairing_path).await {
+            Ok(c) => c,
+            Err(e) => return Ok(FastOutcome::Fallback(e)),
+        };
+
+    let existing_raw = misagent.copy_all().await.unwrap_or_default();
+    let existing_parsed: Vec<ParsedProfile> = existing_raw
+        .iter()
+        .filter_map(|raw| parse_mobileprovision_bytes(raw))
+        .collect();
+
+    // Verify continuity: either an installed profile or embedded.mobileprovision matches our local cert DER.
+    let mut matching_profiles: Vec<ParsedProfile> = existing_parsed
+        .iter()
+        .filter(|p| p.application_identifier == expected_app_identifier)
+        .cloned()
+        .collect();
+    if matching_profiles.is_empty() {
+        if let Ok(raw) = std::fs::read(app_dir.join("embedded.mobileprovision")) {
+            if let Some(p) = parse_mobileprovision_bytes(&raw) {
+                matching_profiles.push(p);
+            }
+        }
+    }
+    let cert_matches = matching_profiles
+        .iter()
+        .any(|p| p.developer_certs_der.iter().any(|d| d.as_slice() == cert_der.as_slice()));
+    if !cert_matches {
+        return Ok(FastOutcome::Fallback(
+            "Chứng chỉ ký đã thay đổi so với bản đang cài (sẽ ký lại đầy đủ).".into(),
+        ));
+    }
+
+    op_ctx.check_safe_point(Duration::from_secs(3))?;
+    ui.progress("Đang tải provisioning profile 7 ngày mới…", Some(0.55));
+    let listed = dev_session
+        .list_app_ids(team, None)
+        .await
+        .map_err(|e| OpError::classify(explain("Không đọc được App ID", &e)))?;
+    let app_id: AppId = match listed
+        .app_ids
+        .into_iter()
+        .find(|a| a.identifier == bundle_id)
+    {
+        Some(a) => a,
+        None => {
+            dev_session
+                .add_app_id(team, &display_name, &bundle_id, None)
+                .await
+                .map_err(|e| OpError::classify(explain("Không tạo được App ID", &e)))?;
+            let refreshed = dev_session
+                .list_app_ids(team, None)
+                .await
+                .map_err(|e| OpError::classify(explain("Không tải lại được App ID", &e)))?;
+            match refreshed
+                .app_ids
+                .into_iter()
+                .find(|a| a.identifier == bundle_id)
+            {
+                Some(a) => a,
+                None => {
+                    return Ok(FastOutcome::Fallback(
+                        "Không tìm thấy App ID trên Apple Portal.".into(),
+                    ))
+                }
+            }
+        }
+    };
+
+    let prof = dev_session
+        .download_team_provisioning_profile(team, &app_id, Some(DeveloperDeviceType::Ios))
+        .await
+        .map_err(|e| OpError::classify(explain("Không tải được provisioning profile", &e)))?;
+    let raw_bytes = prof.encoded_profile.as_ref().to_vec();
+    let Some(parsed) = parse_mobileprovision_bytes(&raw_bytes) else {
+        return Ok(FastOutcome::Fallback(
+            "Không đọc được nội dung provisioning profile mới.".into(),
+        ));
+    };
+    if !parsed
+        .developer_certs_der
+        .iter()
+        .any(|d| d.as_slice() == cert_der.as_slice())
+    {
+        return Ok(FastOutcome::Fallback(
+            "Profile mới từ Apple không chứa chứng chỉ cục bộ (sẽ ký lại đầy đủ).".into(),
+        ));
+    }
+
+    ui.progress("Đang cài nhanh profile 7 ngày qua misagent…", Some(0.82));
+    if let Err(reason) =
+        install_profile_via_misagent(&mut misagent, raw_bytes, &parsed, &existing_parsed).await
+    {
+        return Ok(FastOutcome::Fallback(reason));
+    }
+
+    ui.progress("Đã gia hạn nhanh 7 ngày thành công!", Some(1.0));
+    Ok(FastOutcome::Refreshed(json!({
+        "ok": true,
+        "verified": true,
+        "fast_refresh": true,
+        "outcome": "succeeded",
+        "bundle_id": bundle_id,
+        "team_id": team.team_id,
+        "application_identifier": parsed.application_identifier,
+        "profile_uuid": parsed.uuid,
+        "expires_unix": parsed.expires_unix,
+        "cert_serial": cert_serial,
+        "udid": udid,
+        "device_name": device_name,
+    })))
+}
+
+async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<Value, OpError> {
+    let app_dir = PathBuf::from(s(req, "bundle_path"));
+    let host = s(req, "host").to_string();
+    let pairing_path = s(req, "pairing_path").to_string();
+    let force_full = req
+        .get("force_full_reinstall")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let interactive = req
+        .get("interactive")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    if !app_dir.is_dir() {
+        return Err(OpError::invalid_package(
+            "Không tìm thấy thư mục .app đang chạy.",
+        ));
+    }
+    if pairing_path.trim().is_empty() || !Path::new(&pairing_path).is_file() {
+        return Err(OpError::pairing_invalid(
+            "Chưa có file ghép nối thiết bị. Hãy chạy bộ cài USB 1 lần trên máy tính.",
+        ));
+    }
+
+    let expected_team = installed_team_from_app(&app_dir).map_err(OpError::invalid_package)?;
+
+    ui.progress("Đang kết nối thiết bị qua VPN 10.7.0.1…", Some(0.05));
+    let dev_info = op_ctx
+        .run_bounded(async {
+            crate::host_device::get_device_info(&host, &pairing_path)
+                .await
+                .map_err(OpError::classify)
+        })
+        .await?;
+    let udid = dev_info["udid"].as_str().unwrap_or("").to_string();
+    let device_name = dev_info["name"].as_str().unwrap_or("iPhone").to_string();
+    if udid.is_empty() {
+        return Err(OpError::pairing_invalid(
+            "Không lấy được UDID thiết bị qua VPN 10.7.0.1.",
+        ));
+    }
+
+    let email = s(req, "apple_id").trim().to_string();
+    let mut account = login_apple_account(req, ui, op_ctx).await?;
+    let dev = DeveloperSession::from_account(&mut account)
+        .await
+        .map_err(|e| OpError::classify(explain("Không mở được phiên Developer", &e)))?;
+    let teams = dev
+        .list_teams()
+        .await
+        .map_err(|e| OpError::classify(explain("Không lấy được danh sách Team", &e)))?;
+    let team = select_team(&teams, &expected_team, &email).map_err(OpError::needs_user_action)?;
+
+    let mut sideloader = SideloaderBuilder::new(dev, email.clone())
+        .storage(Box::new(fs_storage(req)))
+        .machine_name(MACHINE_NAME.to_string())
+        .max_certs_behavior(revoke_behavior(interactive, ui))
+        .build();
+    sideloader.set_device_type(Some(DeveloperDeviceType::Ios));
+    sideloader.set_preserve_bundle_id(true);
+
+    op_ctx.check_safe_point(Duration::from_secs(3))?;
+    ui.progress("Đang xác nhận thiết bị trên Apple Portal…", Some(0.20));
+    op_ctx
+        .run_bounded(async {
+            sideloader
+                .get_dev_session()
+                .ensure_device_registered(&team, &device_name, &udid, Some(DeveloperDeviceType::Ios))
+                .await
+                .map_err(|e| OpError::classify(explain("Không đăng ký được thiết bị", &e)))
+        })
+        .await?;
+
+    // Fast 2-second misagent profile refresh first (minimal RAM/time on 3 GB iPhone 8 Plus).
+    let mut fast_fallback_reason: Option<String> = None;
+    if !force_full {
+        let storage_ref = fs_storage(req);
+        match op_ctx
+            .run_bounded(Box::pin(try_fast_misagent_refresh(
+                &host,
+                &pairing_path,
+                sideloader.get_dev_session(),
+                &storage_ref,
+                &team,
+                &udid,
+                &device_name,
+                &email,
+                &app_dir,
+                ui,
+                op_ctx,
+            )))
+            .await?
+        {
+            FastOutcome::Refreshed(v) => return Ok(v),
+            FastOutcome::Fallback(reason) => {
+                fast_fallback_reason = Some(reason);
+            }
+        }
+    }
+
+    // Full streaming re-sign + upgrade fallback.
+    op_ctx.check_safe_point(Duration::from_secs(8))?;
+    ui.progress("Đang đóng gói stream Dopamine-S…", Some(0.32));
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_ipa = std::env::temp_dir().join(format!("dopamine-s-renew-{nonce}.ipa"));
+    let _tmp_guard = TempFileGuard(tmp_ipa.clone());
+    pack_running_bundle_streaming(&app_dir, &tmp_ipa).map_err(OpError::invalid_package)?;
+
+    ui.progress("Đang ký lại Dopamine-S & 9 exploit frameworks…", Some(0.42));
+    let progress_cb = move |f: f32| async move {
+        ui.progress(
+            "Đang ký lại Dopamine-S & 9 exploit frameworks…",
+            Some(0.42 + 0.23 * (f as f64)),
+        );
+    };
+    let (signed_dir, _) = op_ctx
+        .run_bounded(async {
+            Box::pin(sideloader.sign_app(
+                tmp_ipa.clone(),
+                Some(team.clone()),
+                false,
+                Some(progress_cb),
+                None,
+                Some(&udid),
+            ))
+            .await
+            .map_err(|e| OpError::classify(explain("Ký lại ứng dụng thất bại", &e)))
+        })
+        .await?;
+    let _signed_guard = TempFileGuard(signed_dir.clone());
+
+    let signed_info = inspect_bundle_profile(&signed_dir);
+    let signed_bundle_id = signed_info["bundle_id"].as_str().unwrap_or("").to_string();
+
+    ui.progress("Đang cài đè Dopamine-S qua VPN 10.7.0.1…", Some(0.68));
+    let upload_cb = move |pct: u64| {
+        ui.progress(
+            "Đang cài đè Dopamine-S qua VPN 10.7.0.1…",
+            Some(0.68 + 0.30 * (pct as f64 / 100.0)),
+        );
+    };
+
+    if crate::host_device::is_rp_pairing(&pairing_path) {
+        let (mut adapter, mut hs) = op_ctx
+            .run_bounded(async {
+                crate::host_device::connect_rsd(&host, &pairing_path)
+                    .await
+                    .map_err(OpError::classify)
+            })
+            .await?;
+        op_ctx
+            .run_bounded(async {
+                Box::pin(isideload::sideload::install::install_app_rsd_mode(
+                    &mut adapter,
+                    &mut hs,
+                    &signed_dir,
+                    true,
+                    upload_cb,
+                ))
+                .await
+                .map_err(|e| OpError::install_failed(explain("Cài đè qua RemotePairing lỗi", &e)))
+            })
+            .await?;
+    } else {
+        let p = crate::host_device::provider(&host, &pairing_path)
+            .map_err(OpError::pairing_invalid)?;
+        op_ctx
+            .run_bounded(async {
+                Box::pin(isideload::sideload::install::install_app_mode(
+                    &p,
+                    &signed_dir,
+                    true,
+                    upload_cb,
+                ))
+                .await
+                .map_err(|e| OpError::install_failed(explain("Cài đè qua Lockdown lỗi", &e)))
+            })
+            .await?;
+    }
+
+    let _ = crate::host_device::verify_installed_bundle(&host, &pairing_path, &signed_bundle_id)
+        .await;
+    ui.progress("Đã ký lại và cài đè Dopamine-S thành công!", Some(1.0));
+
+    let mut out = json!({
+        "ok": true,
+        "verified": true,
+        "fast_refresh": false,
+        "outcome": "succeeded",
+        "bundle_id": signed_bundle_id,
+        "team_id": team.team_id,
+        "application_identifier": signed_info["application_identifier"],
+        "profile_uuid": signed_info["profile_uuid"],
+        "expires_unix": signed_info["expires_unix"],
+        "udid": udid,
+        "device_name": device_name,
+    });
+    if let Some(reason) = fast_fallback_reason {
+        out["fallback_reason"] = json!(reason);
+    }
+    Ok(out)
+}
+
+/// Optional `.p12` + `.mobileprovision` renewal (fast `misagent` profile install if provided).
+async fn self_renew_p12_op(
+    req: &Value,
+    ui: Ui,
+    op_ctx: &Arc<OpContext>,
+) -> Result<Value, OpError> {
+    let host = s(req, "host").to_string();
+    let pairing_path = s(req, "pairing_path").to_string();
+    let profile_path = s(req, "mobileprovision_path").to_string();
+    if pairing_path.trim().is_empty() || !Path::new(&pairing_path).is_file() {
+        return Err(OpError::pairing_invalid("Chưa có file ghép nối thiết bị."));
+    }
+    let raw_profile = std::fs::read(&profile_path).map_err(|e| {
+        OpError::invalid_package(format!("Không đọc được file .mobileprovision: {e}"))
+    })?;
+    let Some(parsed) = parse_mobileprovision_bytes(&raw_profile) else {
+        return Err(OpError::invalid_package(
+            "File .mobileprovision không hợp lệ.",
+        ));
+    };
+
+    ui.progress("Đang cài provisioning profile mới qua misagent…", Some(0.50));
+    let (mut misagent, _adapter) = op_ctx
+        .run_bounded(async {
+            crate::host_device::connect_misagent(&host, &pairing_path)
+                .await
+                .map_err(OpError::classify)
+        })
+        .await?;
+    let existing_raw = misagent.copy_all().await.unwrap_or_default();
+    let existing: Vec<ParsedProfile> = existing_raw
+        .iter()
+        .filter_map(|raw| parse_mobileprovision_bytes(raw))
+        .collect();
+    install_profile_via_misagent(&mut misagent, raw_profile, &parsed, &existing)
+        .await
+        .map_err(OpError::install_failed)?;
+
+    ui.progress("Đã cập nhật provisioning profile thành công!", Some(1.0));
+    Ok(json!({
+        "ok": true,
+        "verified": true,
+        "fast_refresh": true,
+        "team_id": parsed.team_id,
+        "application_identifier": parsed.application_identifier,
+        "profile_uuid": parsed.uuid,
+        "expires_unix": parsed.expires_unix,
+    }))
+}

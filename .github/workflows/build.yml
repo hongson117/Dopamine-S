@@ -1,0 +1,311 @@
+name: Build Dopamine-S
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  DOPAMINE_UPSTREAM_TAG: "3.0.13"
+  DOPAMINE_UPSTREAM_COMMIT: "5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88"
+
+jobs:
+  rust-tests:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            installer
+      - name: Run core unit tests
+        run: cargo test --manifest-path core/Cargo.toml
+      - name: Run installer unit tests
+        run: |
+          cp core/Cargo.lock installer/Cargo.lock
+          cargo test --manifest-path installer/Cargo.toml
+
+  build-ipa:
+    needs: [rust-tests]
+    runs-on: macos-15
+    steps:
+      - name: Xcode Setup
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: ios-core-15
+
+      - name: Build Rust self-renewal staticlib (iOS 15.0+)
+        run: |
+          export IPHONEOS_DEPLOYMENT_TARGET=15.0
+          cargo build --release --target aarch64-apple-ios --manifest-path core/Cargo.toml
+          ls -lh core/target/aarch64-apple-ios/release/libdopamine_renew.a
+
+      - name: Install Procursus (ldid, coreutils, make)
+        uses: dhinakg/procursus-action@main
+        with:
+          packages: ldid findutils sed coreutils make
+
+      - name: Install GNU Make & libarchive
+        run: |
+          brew install make libarchive
+          echo "PATH=$(brew --prefix make)/libexec/gnubin:$PATH" >> $GITHUB_ENV
+
+      - name: Clone pinned upstream opa334/Dopamine 3.0.13
+        run: |
+          git clone --recursive https://github.com/opa334/Dopamine.git upstream/Dopamine
+          cd upstream/Dopamine
+          git checkout "${DOPAMINE_UPSTREAM_COMMIT}"
+          git submodule update --init --recursive
+
+      - name: Install Theos + iPhoneOS16.5 SDK
+        run: |
+          set -x
+          export THEOS="${GITHUB_WORKSPACE}/theos"
+          mkdir -p "$THEOS/sdks"
+          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos -o install-theos.sh
+          gsed -E "/^\s*get_theos\s*$/,+1 s/^(\s*)(get_sdks)\s*$/\1mkdir -p \${THEOS}\/sdks\n\1touch \${THEOS}\/sdks\/sdk\n\1\2/g" -i install-theos.sh
+          bash install-theos.sh
+          curl -L https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz -o "$THEOS/sdks/iPhoneOS16.5.sdk.tar.xz"
+          xz -d "$THEOS/sdks/iPhoneOS16.5.sdk.tar.xz"
+          tar -xf "$THEOS/sdks/iPhoneOS16.5.sdk.tar" -C "$THEOS/sdks"
+          rm -f "$THEOS/sdks/iPhoneOS16.5.sdk.tar"
+
+      - name: Build and install trustcache
+        run: |
+          git clone https://github.com/CRKatri/trustcache /tmp/trustcache
+          cd /tmp/trustcache
+          export CFLAGS="-I$(brew --prefix openssl)/include -arch arm64"
+          export LDFLAGS="-L$(brew --prefix openssl)/lib -arch arm64"
+          gmake -j$(sysctl -n hw.logicalcpu) OPENSSL=1
+          sudo cp trustcache /opt/procursus/bin/
+
+      - name: Download upstream bootstraps
+        run: |
+          cd upstream/Dopamine/Application/Dopamine/Resources
+          ./download_bootstraps.sh
+
+      - name: Apply Dopamine-S patch (pure UIKit + libdopamine_renew.a)
+        run: |
+          python3 ios/patches/apply_dopamine_s.py \
+            --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine" \
+            --repo-root "${GITHUB_WORKSPACE}" \
+            --staticlib "${GITHUB_WORKSPACE}/core/target/aarch64-apple-ios/release/libdopamine_renew.a"
+
+      - name: Build Dopamine-S.ipa
+        run: |
+          set -x
+          export THEOS="${GITHUB_WORKSPACE}/theos"
+          cd upstream/Dopamine
+          gmake -j$(sysctl -n hw.logicalcpu)
+          cp Application/Dopamine.ipa "${GITHUB_WORKSPACE}/Dopamine-S.ipa"
+          cp Application/Dopamine.tipa "${GITHUB_WORKSPACE}/Dopamine-S.tipa"
+
+      - name: Verify Dopamine-S.ipa (iOS 15.0, iPhone+iPad, 9 exploits, basebin)
+        run: |
+          python3 scripts/verify_ipa.py Dopamine-S.ipa
+          unzip -q -o Dopamine-S.ipa -d /tmp/verify-ipa
+          otool -l /tmp/verify-ipa/Payload/Dopamine.app/Dopamine | grep -A3 LC_BUILD_VERSION
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dopamine-s-ipa
+          path: |
+            Dopamine-S.ipa
+            Dopamine-S.tipa
+
+  build-windows:
+    needs: [build-ipa]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: installer
+          key: win-installer
+      - uses: actions/download-artifact@v4
+        with:
+          name: dopamine-s-ipa
+      - name: Build Windows USB installer
+        shell: pwsh
+        run: |
+          Copy-Item core/Cargo.lock installer/Cargo.lock -Force
+          cargo build --release --manifest-path installer/Cargo.toml
+          installer/target/release/dopamine-s-installer.exe --self-test
+          $pkg = New-Item -ItemType Directory -Force -Path "pkg-win"
+          Copy-Item installer/target/release/dopamine-s-installer.exe (Join-Path $pkg "dopamine-s-win.exe")
+          Copy-Item installer/windows/Cai-Dopamine-S.bat $pkg
+          Copy-Item installer/windows/README-VI.txt $pkg
+          Copy-Item Dopamine-S.ipa $pkg
+          $rows = Get-ChildItem -LiteralPath $pkg -File | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+          [IO.File]::WriteAllLines((Join-Path $pkg 'SHA256SUMS.txt'), $rows, [Text.UTF8Encoding]::new($false))
+          Compress-Archive -Path "$($pkg.FullName)\*" -DestinationPath dopamine-s-windows.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dopamine-s-windows
+          path: dopamine-s-windows.zip
+
+  build-macos:
+    needs: [build-ipa]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: installer
+          key: mac-installer
+      - uses: actions/download-artifact@v4
+        with:
+          name: dopamine-s-ipa
+      - name: Build macOS Universal USB installer
+        run: |
+          cp core/Cargo.lock installer/Cargo.lock
+          cargo build --release --target aarch64-apple-darwin --manifest-path installer/Cargo.toml
+          cargo build --release --target x86_64-apple-darwin --manifest-path installer/Cargo.toml
+          lipo -create \
+            installer/target/aarch64-apple-darwin/release/dopamine-s-installer \
+            installer/target/x86_64-apple-darwin/release/dopamine-s-installer \
+            -output dopamine-s-mac
+          chmod +x dopamine-s-mac
+          ./dopamine-s-mac --self-test
+          file dopamine-s-mac
+          mkdir -p pkg-mac
+          cp dopamine-s-mac pkg-mac/
+          cp installer/macos/Cai-Dopamine-S.command pkg-mac/
+          cp installer/macos/README-VI.txt pkg-mac/
+          cp Dopamine-S.ipa pkg-mac/
+          chmod +x pkg-mac/Cai-Dopamine-S.command pkg-mac/dopamine-s-mac
+          (cd pkg-mac && shasum -a 256 dopamine-s-mac Cai-Dopamine-S.command README-VI.txt Dopamine-S.ipa > SHA256SUMS.txt)
+          (cd pkg-mac && zip -r ../dopamine-s-macos-universal.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dopamine-s-macos
+          path: dopamine-s-macos-universal.zip
+
+  build-linux-x86_64:
+    needs: [build-ipa]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: installer
+          key: linux-x86_64-installer
+      - uses: actions/download-artifact@v4
+        with:
+          name: dopamine-s-ipa
+      - name: Build Linux x86_64 USB installer
+        run: |
+          cp core/Cargo.lock installer/Cargo.lock
+          cargo build --release --manifest-path installer/Cargo.toml
+          mkdir -p pkg-linux-x64
+          cp installer/target/release/dopamine-s-installer pkg-linux-x64/dopamine-s-linux
+          cp installer/linux/cai-dopamine-s.sh pkg-linux-x64/
+          cp installer/linux/README-VI.txt pkg-linux-x64/
+          cp Dopamine-S.ipa pkg-linux-x64/
+          chmod +x pkg-linux-x64/dopamine-s-linux pkg-linux-x64/cai-dopamine-s.sh
+          ./pkg-linux-x64/dopamine-s-linux --self-test
+          (cd pkg-linux-x64 && sha256sum dopamine-s-linux cai-dopamine-s.sh README-VI.txt Dopamine-S.ipa > SHA256SUMS.txt)
+          tar -czf dopamine-s-linux-x86_64.tar.gz -C pkg-linux-x64 .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dopamine-s-linux-x86_64
+          path: dopamine-s-linux-x86_64.tar.gz
+
+  build-linux-aarch64:
+    needs: [build-ipa]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: installer
+          key: linux-aarch64-installer
+      - uses: actions/download-artifact@v4
+        with:
+          name: dopamine-s-ipa
+      - name: Build Linux aarch64 USB installer
+        run: |
+          cp core/Cargo.lock installer/Cargo.lock
+          cargo build --release --manifest-path installer/Cargo.toml
+          mkdir -p pkg-linux-arm64
+          cp installer/target/release/dopamine-s-installer pkg-linux-arm64/dopamine-s-linux
+          cp installer/linux/cai-dopamine-s.sh pkg-linux-arm64/
+          cp installer/linux/README-VI.txt pkg-linux-arm64/
+          cp Dopamine-S.ipa pkg-linux-arm64/
+          chmod +x pkg-linux-arm64/dopamine-s-linux pkg-linux-arm64/cai-dopamine-s.sh
+          ./pkg-linux-arm64/dopamine-s-linux --self-test
+          (cd pkg-linux-arm64 && sha256sum dopamine-s-linux cai-dopamine-s.sh README-VI.txt Dopamine-S.ipa > SHA256SUMS.txt)
+          tar -czf dopamine-s-linux-aarch64.tar.gz -C pkg-linux-arm64 .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dopamine-s-linux-aarch64
+          path: dopamine-s-linux-aarch64.tar.gz
+
+  release-bundle:
+    needs: [build-ipa, build-windows, build-macos, build-linux-x86_64, build-linux-aarch64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Generate top-level SHA256SUMS.txt
+        run: |
+          ls -lh
+          sha256sum \
+            Dopamine-S.ipa \
+            Dopamine-S.tipa \
+            dopamine-s-windows.zip \
+            dopamine-s-macos-universal.zip \
+            dopamine-s-linux-x86_64.tar.gz \
+            dopamine-s-linux-aarch64.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dopamine-S-release-bundle
+          path: |
+            Dopamine-S.ipa
+            Dopamine-S.tipa
+            dopamine-s-windows.zip
+            dopamine-s-macos-universal.zip
+            dopamine-s-linux-x86_64.tar.gz
+            dopamine-s-linux-aarch64.tar.gz
+            SHA256SUMS.txt
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            Dopamine-S.ipa \
+            Dopamine-S.tipa \
+            dopamine-s-windows.zip \
+            dopamine-s-macos-universal.zip \
+            dopamine-s-linux-x86_64.tar.gz \
+            dopamine-s-linux-aarch64.tar.gz \
+            SHA256SUMS.txt \
+            --title "Dopamine-S ${GITHUB_REF_NAME} (Upstream Dopamine 3.0.13 + Daily Auto-Renew)" \
+            --generate-notes

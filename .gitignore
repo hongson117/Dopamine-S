@@ -1,0 +1,12 @@
+target/
+core/target/
+installer/target/
+*.ipa
+*.tipa
+*.zip
+*.tar.gz
+.DS_Store
+__pycache__/
+*.pyc
+build/
+upstream/
