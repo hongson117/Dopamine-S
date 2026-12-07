@@ -22,8 +22,13 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Tự gia hạn Dopamine-S";
-    self.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.11 alpha:1.0];
+    // Match Dopamine's DONavigationController centered modal card aesthetic natively.
+    self.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.10 blue:0.11 alpha:0.88];
+    self.view.layer.cornerRadius = 20.0;
+    self.view.layer.cornerCurve = kCACornerCurveContinuous;
+    self.view.layer.masksToBounds = YES;
+    self.view.layer.borderWidth = 1.0;
+    self.view.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
 
     [self setupLayout];
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -38,18 +43,9 @@
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self.navigationController setNavigationBarHidden:NO animated:animated];
-    self.navigationController.navigationBar.tintColor = [UIColor whiteColor];
-    self.navigationController.navigationBar.titleTextAttributes = @{NSForegroundColorAttributeName: [UIColor whiteColor]};
+    [self.navigationController setNavigationBarHidden:YES animated:NO];
     [DORenewManager sharedManager].presenterViewController = self;
     [self refreshUI];
-}
-
-- (void)viewWillDisappear:(BOOL)animated {
-    [super viewWillDisappear:animated];
-    if (self.isMovingFromParentViewController) {
-        [self.navigationController setNavigationBarHidden:YES animated:animated];
-    }
 }
 
 - (void)dealloc {
@@ -59,76 +55,132 @@
 - (UIView *)makeGlassCardWithStack:(UIStackView * __autoreleasing *)outStack {
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
-    card.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
-    card.layer.cornerRadius = 16;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+    card.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
+    card.layer.cornerRadius = 14.0;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.borderWidth = 0.75;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.11].CGColor;
 
     UIStackView *inner = [[UIStackView alloc] init];
     inner.translatesAutoresizingMaskIntoConstraints = NO;
     inner.axis = UILayoutConstraintAxisVertical;
-    inner.spacing = 8;
+    inner.spacing = 7;
     [card addSubview:inner];
     [NSLayoutConstraint activateConstraints:@[
-        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:14],
-        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14],
-        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
-        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
+        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
     ]];
     if (outStack) *outStack = inner;
     return card;
 }
 
 - (UIButton *)makeButtonWithTitle:(NSString *)title color:(UIColor *)color action:(SEL)sel {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *cfg = [UIButtonConfiguration filledButtonConfiguration];
+    cfg.title = title;
+    cfg.baseBackgroundColor = color;
+    cfg.baseForegroundColor = [UIColor whiteColor];
+    cfg.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
+    cfg.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *incoming) {
+        NSMutableDictionary *out = [incoming mutableCopy];
+        out[NSFontAttributeName] = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        return out;
+    };
+
+    UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
-    [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    btn.backgroundColor = color;
-    btn.layer.cornerRadius = 12;
-    [btn.heightAnchor constraintEqualToConstant:46].active = YES;
+    btn.titleLabel.adjustsFontSizeToFitWidth = YES;
+    btn.titleLabel.minimumScaleFactor = 0.85;
+    [btn.heightAnchor constraintEqualToConstant:40].active = YES;
     [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return btn;
 }
 
 - (void)setupLayout {
+    // Fixed top modal header bar (Title + Close button) so user can always dismiss cleanly.
+    UIView *headerBar = [[UIView alloc] init];
+    headerBar.translatesAutoresizingMaskIntoConstraints = NO;
+    headerBar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+    [self.view addSubview:headerBar];
+
+    UILabel *titleLbl = [[UILabel alloc] init];
+    titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    titleLbl.text = @"Tự gia hạn Dopamine-S";
+    titleLbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    titleLbl.textColor = [UIColor whiteColor];
+    [headerBar addSubview:titleLbl];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightMedium];
+    [closeBtn setImage:[UIImage systemImageNamed:@"xmark.circle.fill" withConfiguration:symCfg] forState:UIControlStateNormal];
+    closeBtn.tintColor = [UIColor colorWithWhite:1.0 alpha:0.65];
+    [closeBtn addTarget:self action:@selector(didTapClose) forControlEvents:UIControlEventTouchUpInside];
+    [headerBar addSubview:closeBtn];
+
+    UIView *divider = [[UIView alloc] init];
+    divider.translatesAutoresizingMaskIntoConstraints = NO;
+    divider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    [headerBar addSubview:divider];
+
     self.scrollView = [[UIScrollView alloc] init];
     self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
     self.scrollView.alwaysBounceVertical = YES;
+    self.scrollView.showsVerticalScrollIndicator = YES;
+    self.scrollView.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    self.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.scrollView];
 
     self.stackView = [[UIStackView alloc] init];
     self.stackView.translatesAutoresizingMaskIntoConstraints = NO;
     self.stackView.axis = UILayoutConstraintAxisVertical;
-    self.stackView.spacing = 14;
+    self.stackView.spacing = 10;
     [self.scrollView addSubview:self.stackView];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.scrollView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
-        [self.scrollView.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],
+        [headerBar.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [headerBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [headerBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [headerBar.heightAnchor constraintEqualToConstant:50],
+
+        [titleLbl.leadingAnchor constraintEqualToAnchor:headerBar.leadingAnchor constant:16],
+        [titleLbl.centerYAnchor constraintEqualToAnchor:headerBar.centerYAnchor],
+        [titleLbl.trailingAnchor constraintLessThanOrEqualToAnchor:closeBtn.leadingAnchor constant:-8],
+
+        [closeBtn.trailingAnchor constraintEqualToAnchor:headerBar.trailingAnchor constant:-12],
+        [closeBtn.centerYAnchor constraintEqualToAnchor:headerBar.centerYAnchor],
+        [closeBtn.widthAnchor constraintEqualToConstant:34],
+        [closeBtn.heightAnchor constraintEqualToConstant:34],
+
+        [divider.leadingAnchor constraintEqualToAnchor:headerBar.leadingAnchor],
+        [divider.trailingAnchor constraintEqualToAnchor:headerBar.trailingAnchor],
+        [divider.bottomAnchor constraintEqualToAnchor:headerBar.bottomAnchor],
+        [divider.heightAnchor constraintEqualToConstant:0.5],
+
+        [self.scrollView.topAnchor constraintEqualToAnchor:headerBar.bottomAnchor],
+        [self.scrollView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
 
-        [self.stackView.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:16],
-        [self.stackView.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor constant:-24],
-        [self.stackView.centerXAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.centerXAnchor],
-        [self.stackView.widthAnchor constraintLessThanOrEqualToConstant:520],
+        [self.stackView.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:12],
+        [self.stackView.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor constant:-16],
+        [self.stackView.leadingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.leadingAnchor constant:12],
+        [self.stackView.trailingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.trailingAnchor constant:-12],
+        [self.stackView.widthAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.widthAnchor constant:-24],
     ]];
-    NSLayoutConstraint *widthFill = [self.stackView.widthAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.widthAnchor constant:-32];
-    widthFill.priority = UILayoutPriorityDefaultHigh;
-    widthFill.active = YES;
 
     // 1. Certificate / Profile Status Card
     UIStackView *statusInner = nil;
     UIView *statusCard = [self makeGlassCardWithStack:&statusInner];
     self.expiryHeadlineLabel = [[UILabel alloc] init];
-    self.expiryHeadlineLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
+    self.expiryHeadlineLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightBold];
     self.expiryHeadlineLabel.textColor = [UIColor whiteColor];
     self.expiryHeadlineLabel.numberOfLines = 0;
 
     self.identityDetailLabel = [[UILabel alloc] init];
-    self.identityDetailLabel.font = [UIFont systemFontOfSize:13];
+    self.identityDetailLabel.font = [UIFont systemFontOfSize:12.5];
     self.identityDetailLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
     self.identityDetailLabel.numberOfLines = 0;
 
@@ -136,36 +188,11 @@
     [statusInner addArrangedSubview:self.identityDetailLabel];
     [self.stackView addArrangedSubview:statusCard];
 
-    // 2. VPN & Pairing Card
-    UIStackView *vpnInner = nil;
-    UIView *vpnCard = [self makeGlassCardWithStack:&vpnInner];
-    self.vpnStatusLabel = [[UILabel alloc] init];
-    self.vpnStatusLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    self.vpnStatusLabel.textColor = [UIColor whiteColor];
-    self.vpnStatusLabel.numberOfLines = 0;
-
-    self.pairingStatusLabel = [[UILabel alloc] init];
-    self.pairingStatusLabel.font = [UIFont systemFontOfSize:13];
-    self.pairingStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
-    self.pairingStatusLabel.numberOfLines = 0;
-
-    self.vpnButton = [self makeButtonWithTitle:@"Bật LocalDevVPN (10.7.0.1)"
-                                         color:[UIColor colorWithRed:0.15 green:0.46 blue:0.86 alpha:1.0]
-                                        action:@selector(didTapVPNButton)];
-    UIButton *probeBtn = [self makeButtonWithTitle:@"Kiểm tra kết nối 10.7.0.1"
-                                             color:[UIColor colorWithWhite:1.0 alpha:0.14]
-                                            action:@selector(didTapProbe)];
-    [vpnInner addArrangedSubview:self.vpnStatusLabel];
-    [vpnInner addArrangedSubview:self.pairingStatusLabel];
-    [vpnInner addArrangedSubview:self.vpnButton];
-    [vpnInner addArrangedSubview:probeBtn];
-    [self.stackView addArrangedSubview:vpnCard];
-
-    // 3. Renew Actions & Progress Card
+    // 2. Renew Actions & Progress Card (placed right under status for 1-tap access!)
     UIStackView *actionInner = nil;
     UIView *actionCard = [self makeGlassCardWithStack:&actionInner];
     self.progressLabel = [[UILabel alloc] init];
-    self.progressLabel.font = [UIFont systemFontOfSize:13];
+    self.progressLabel.font = [UIFont systemFontOfSize:12.5];
     self.progressLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.85];
     self.progressLabel.numberOfLines = 0;
 
@@ -177,13 +204,38 @@
                                               color:[UIColor colorWithRed:0.13 green:0.65 blue:0.45 alpha:1.0]
                                              action:@selector(didTapRenewNow)];
     self.fullResignButton = [self makeButtonWithTitle:@"Ký lại & cài đè đầy đủ (Full Re-sign)"
-                                                color:[UIColor colorWithWhite:1.0 alpha:0.14]
+                                                color:[UIColor colorWithWhite:1.0 alpha:0.13]
                                                action:@selector(didTapFullResign)];
     [actionInner addArrangedSubview:self.progressLabel];
     [actionInner addArrangedSubview:self.progressBar];
     [actionInner addArrangedSubview:self.renewNowButton];
     [actionInner addArrangedSubview:self.fullResignButton];
     [self.stackView addArrangedSubview:actionCard];
+
+    // 3. VPN & Pairing Card
+    UIStackView *vpnInner = nil;
+    UIView *vpnCard = [self makeGlassCardWithStack:&vpnInner];
+    self.vpnStatusLabel = [[UILabel alloc] init];
+    self.vpnStatusLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    self.vpnStatusLabel.textColor = [UIColor whiteColor];
+    self.vpnStatusLabel.numberOfLines = 0;
+
+    self.pairingStatusLabel = [[UILabel alloc] init];
+    self.pairingStatusLabel.font = [UIFont systemFontOfSize:12.5];
+    self.pairingStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+    self.pairingStatusLabel.numberOfLines = 0;
+
+    self.vpnButton = [self makeButtonWithTitle:@"Bật LocalDevVPN (10.7.0.1)"
+                                         color:[UIColor colorWithRed:0.15 green:0.46 blue:0.86 alpha:1.0]
+                                        action:@selector(didTapVPNButton)];
+    UIButton *probeBtn = [self makeButtonWithTitle:@"Kiểm tra kết nối 10.7.0.1"
+                                             color:[UIColor colorWithWhite:1.0 alpha:0.13]
+                                            action:@selector(didTapProbe)];
+    [vpnInner addArrangedSubview:self.vpnStatusLabel];
+    [vpnInner addArrangedSubview:self.pairingStatusLabel];
+    [vpnInner addArrangedSubview:self.vpnButton];
+    [vpnInner addArrangedSubview:probeBtn];
+    [self.stackView addArrangedSubview:vpnCard];
 
     // 4. Daily Automation & Apple ID Card
     UIStackView *cfgInner = nil;
@@ -192,28 +244,30 @@
     UIStackView *switchRow = [[UIStackView alloc] init];
     switchRow.axis = UILayoutConstraintAxisHorizontal;
     switchRow.alignment = UIStackViewAlignmentCenter;
+    switchRow.spacing = 8;
     UILabel *dailyLbl = [[UILabel alloc] init];
     dailyLbl.text = @"Tự gia hạn hàng ngày (24h)";
-    dailyLbl.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    dailyLbl.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     dailyLbl.textColor = [UIColor whiteColor];
     self.dailySwitch = [[UISwitch alloc] init];
+    self.dailySwitch.onTintColor = [UIColor colorWithRed:0.13 green:0.65 blue:0.45 alpha:1.0];
     [self.dailySwitch addTarget:self action:@selector(didToggleDailySwitch:) forControlEvents:UIControlEventValueChanged];
     [switchRow addArrangedSubview:dailyLbl];
     [switchRow addArrangedSubview:self.dailySwitch];
 
     self.appleIDLabel = [[UILabel alloc] init];
-    self.appleIDLabel.font = [UIFont systemFontOfSize:13];
+    self.appleIDLabel.font = [UIFont systemFontOfSize:12.5];
     self.appleIDLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
     self.appleIDLabel.numberOfLines = 0;
 
     UIButton *acctBtn = [self makeButtonWithTitle:@"Đăng nhập / Đổi Apple ID ký"
-                                            color:[UIColor colorWithWhite:1.0 alpha:0.14]
+                                            color:[UIColor colorWithWhite:1.0 alpha:0.13]
                                            action:@selector(didTapAppleID)];
     UIButton *shortcutBtn = [self makeButtonWithTitle:@"Hướng dẫn Tự động hóa hàng ngày (Phím tắt)"
-                                                color:[UIColor colorWithWhite:1.0 alpha:0.12]
+                                                color:[UIColor colorWithWhite:1.0 alpha:0.11]
                                                action:@selector(didTapShortcutsGuide)];
     UIButton *logBtn = [self makeButtonWithTitle:@"Xem nhật ký gia hạn"
-                                           color:[UIColor colorWithWhite:1.0 alpha:0.10]
+                                           color:[UIColor colorWithWhite:1.0 alpha:0.09]
                                           action:@selector(didTapViewLogs)];
 
     [cfgInner addArrangedSubview:switchRow];
@@ -222,6 +276,10 @@
     [cfgInner addArrangedSubview:shortcutBtn];
     [cfgInner addArrangedSubview:logBtn];
     [self.stackView addArrangedSubview:cfgCard];
+}
+
+- (void)didTapClose {
+    [self.navigationController popViewControllerAnimated:YES];
 }
 
 - (void)refreshUI {
@@ -273,7 +331,9 @@
     NSString *vpnTitle = [mgr isLocalDevVPNInstalled]
         ? (vpnUp ? @"Mở lại LocalDevVPN" : @"Bật LocalDevVPN (10.7.0.1)")
         : @"Tải LocalDevVPN trên App Store (iOS 14+)";
-    [self.vpnButton setTitle:vpnTitle forState:UIControlStateNormal];
+    UIButtonConfiguration *vpnCfg = [self.vpnButton.configuration copy];
+    vpnCfg.title = vpnTitle;
+    self.vpnButton.configuration = vpnCfg;
 
     self.dailySwitch.on = mgr.dailyAutoRenewEnabled;
     if (mgr.savedAppleID.length > 0 && mgr.hasSavedPassword) {
@@ -288,15 +348,19 @@
     self.progressBar.progress = (float)mgr.progressFraction;
     if (mgr.isBusy) {
         self.progressLabel.text = mgr.progressStage.length > 0 ? mgr.progressStage : @"Đang xử lý…";
-        [self.renewNowButton setTitle:@"Hủy đang gia hạn" forState:UIControlStateNormal];
-        self.renewNowButton.backgroundColor = [UIColor systemRedColor];
+        UIButtonConfiguration *rCfg = [self.renewNowButton.configuration copy];
+        rCfg.title = @"Hủy đang gia hạn";
+        rCfg.baseBackgroundColor = [UIColor systemRedColor];
+        self.renewNowButton.configuration = rCfg;
         self.fullResignButton.enabled = NO;
     } else {
         self.progressLabel.text = mgr.lastError.length > 0
             ? [NSString stringWithFormat:@"Lỗi gần nhất: %@", mgr.lastError]
             : (mgr.lastSuccessSummary ?: @"Sẵn sàng gia hạn nhanh (~2 giây) hoặc ký lại đầy đủ qua LocalDevVPN.");
-        [self.renewNowButton setTitle:@"Gia hạn ngay (+7 ngày)" forState:UIControlStateNormal];
-        self.renewNowButton.backgroundColor = [UIColor colorWithRed:0.13 green:0.65 blue:0.45 alpha:1.0];
+        UIButtonConfiguration *rCfg = [self.renewNowButton.configuration copy];
+        rCfg.title = @"Gia hạn ngay (+7 ngày)";
+        rCfg.baseBackgroundColor = [UIColor colorWithRed:0.13 green:0.65 blue:0.45 alpha:1.0];
+        self.renewNowButton.configuration = rCfg;
         self.fullResignButton.enabled = YES;
     }
 }
