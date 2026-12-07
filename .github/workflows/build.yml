@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      reuse_ipa_tag:
+        description: "Optional existing release tag (e.g. v3.0.13-s1) to reuse verified Dopamine-S.ipa for fast installer-only rebuilds"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -36,39 +41,57 @@ jobs:
     needs: [rust-tests]
     runs-on: macos-15
     steps:
+      - name: Fast reuse verified Dopamine-S.ipa from release tag
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ inputs.reuse_ipa_tag }}" \
+            --repo "${{ github.repository }}" \
+            -p "Dopamine-S.ipa" -p "Dopamine-S.tipa"
+          ls -lh Dopamine-S.ipa Dopamine-S.tipa
+
       - name: Xcode Setup
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
 
       - uses: actions/checkout@v4
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
 
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         with:
           targets: aarch64-apple-ios
 
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         with:
           workspaces: core
           key: ios-core-15
 
       - name: Build Rust self-renewal staticlib (iOS 15.0+)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           export IPHONEOS_DEPLOYMENT_TARGET=15.0
           cargo build --release --target aarch64-apple-ios --manifest-path core/Cargo.toml
           ls -lh core/target/aarch64-apple-ios/release/libdopamine_renew.a
 
       - name: Install Procursus (ldid, coreutils, make)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         uses: dhinakg/procursus-action@main
         with:
           packages: ldid findutils sed coreutils make
 
       - name: Install GNU Make & libarchive
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           brew install make libarchive
           echo "PATH=$(brew --prefix make)/libexec/gnubin:$PATH" >> $GITHUB_ENV
 
       - name: Clone pinned upstream opa334/Dopamine 3.0.13
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           git clone --recursive https://github.com/opa334/Dopamine.git upstream/Dopamine
           cd upstream/Dopamine
@@ -76,6 +99,7 @@ jobs:
           git submodule update --init --recursive
 
       - name: Install Theos + iPhoneOS16.5 SDK
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           set -x
           export THEOS="${GITHUB_WORKSPACE}/theos"
@@ -88,6 +112,7 @@ jobs:
           ls -la "$THEOS/sdks"
 
       - name: Build and install trustcache
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           git clone https://github.com/CRKatri/trustcache /tmp/trustcache
           cd /tmp/trustcache
@@ -97,11 +122,13 @@ jobs:
           sudo cp trustcache /opt/procursus/bin/
 
       - name: Download upstream bootstraps
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           cd upstream/Dopamine/Application/Dopamine/Resources
           ./download_bootstraps.sh
 
       - name: Apply Dopamine-S patch (pure UIKit + libdopamine_renew.a)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           python3 ios/patches/apply_dopamine_s.py \
             --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine" \
@@ -109,6 +136,7 @@ jobs:
             --staticlib "${GITHUB_WORKSPACE}/core/target/aarch64-apple-ios/release/libdopamine_renew.a"
 
       - name: Build Dopamine-S.ipa
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           set -x
           export THEOS="${GITHUB_WORKSPACE}/theos"
@@ -118,6 +146,7 @@ jobs:
           cp Application/Dopamine.tipa "${GITHUB_WORKSPACE}/Dopamine-S.tipa"
 
       - name: Verify Dopamine-S.ipa (iOS 15.0, iPhone+iPad, 9 exploits, basebin)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           python3 scripts/verify_ipa.py Dopamine-S.ipa
           unzip -q -o Dopamine-S.ipa -d /tmp/verify-ipa

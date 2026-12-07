@@ -129,37 +129,135 @@ async fn usb_devices(addr: &UsbmuxdAddr) -> Result<Vec<idevice::usbmuxd::Usbmuxd
         .collect())
 }
 
-async fn query_device_details(provider: &UsbmuxdProvider) -> Result<(String, String, String, String), String> {
+fn random_uuid_v4() -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut b = [0u8; 16];
+    let _ = SystemRandom::new().fill(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+async fn auto_pair_usb(
+    addr: &UsbmuxdAddr,
+    udid: &str,
+    provider: &UsbmuxdProvider,
+) -> Result<(), String> {
+    println!(
+        "\n{}",
+        tr(
+            "File ghép nối USB trên máy tính chưa có hoặc đã cũ (iPhone chưa Tin cậy lại).",
+            "USB pairing record is missing or stale on this computer."
+        )
+    );
+    println!(
+        "{}",
+        tr(
+            "Đang gửi yêu cầu 'Tin cậy máy tính này?' lên iPhone/iPad — hãy MỞ KHÓA màn hình, bấm 'Tin cậy' và nhập mật mã…",
+            "Sending 'Trust This Computer?' prompt to your iPhone/iPad — UNLOCK the screen, tap 'Trust', and enter passcode…"
+        )
+    );
+
+    let mut mux = addr
+        .connect(0)
+        .await
+        .map_err(|e| platform_usbmux_hint(&e))?;
+    let _ = mux.delete_pair_record(udid).await;
+    let buid = mux.get_buid().await.unwrap_or_else(|_| random_uuid_v4());
+
     let mut ld = LockdownClient::connect(provider)
         .await
-        .map_err(|e| format!("Lockdown connect: {e}"))?;
-    let pf = provider.get_pairing_file().await.map_err(|e| {
+        .map_err(|e| format!("Lockdown connect (pair): {e}"))?;
+    let host_id = random_uuid_v4();
+    let pf = tokio::time::timeout(
+        Duration::from_secs(90),
+        ld.pair(&host_id, &buid, Some(MACHINE_NAME)),
+    )
+    .await
+    .map_err(|_| {
+        tr(
+            "Hết thời gian 90 giây chờ bấm 'Tin cậy'. Hãy mở khóa iPhone/iPad, rút cắm lại cáp rồi chạy lại.",
+            "Timed out after 90s waiting for 'Trust'. Unlock your iPhone/iPad, replug the cable, and try again.",
+        )
+        .to_string()
+    })?
+    .map_err(|e| {
         format!(
             "{} ({e})",
             tr(
-                "Thiết bị chưa Tin cậy máy tính này. Mở khóa iPhone/iPad và bấm Tin cậy",
-                "Device has not trusted this computer yet. Unlock your iPhone/iPad and tap Trust"
+                "Ghép nối USB chưa thành công. Mở khóa màn hình iPhone/iPad, bấm Tin cậy và nhập mật mã (hoặc mở Apple Devices/iTunes để bấm Tin cậy trước)",
+                "USB pairing failed. Unlock your iPhone/iPad, tap Trust and enter your passcode (or trust via Apple Devices/iTunes first)"
             )
         )
     })?;
-    ld.start_session(&pf)
+
+    let bytes = pf
+        .serialize()
+        .map_err(|e| format!("Serialize pairing record: {e}"))?;
+    let mut mux_save = addr
+        .connect(0)
         .await
-        .map_err(|e| format!("Lockdown session: {e}"))?;
-    let get = |r: Result<plist::Value, idevice::IdeviceError>| {
-        r.ok()
-            .and_then(|v| v.as_string().map(str::to_string))
-            .unwrap_or_default()
-    };
-    let name = get(ld.get_value(Some("DeviceName"), None).await);
-    let udid = get(ld.get_value(Some("UniqueDeviceID"), None).await);
-    let ver = get(ld.get_value(Some("ProductVersion"), None).await);
-    let model = get(ld.get_value(Some("ProductType"), None).await);
-    Ok((
-        if name.is_empty() { "iPhone/iPad".into() } else { name },
-        udid,
-        ver,
-        model,
-    ))
+        .map_err(|e| platform_usbmux_hint(&e))?;
+    mux_save
+        .save_pair_record(udid, bytes)
+        .await
+        .map_err(|e| format!("SavePairRecord failed: {e}"))?;
+
+    println!(
+        "{}",
+        tr(
+            "✓ Đã ghép nối Tin cậy USB thành công!",
+            "✓ USB Trust pairing succeeded!"
+        )
+    );
+    Ok(())
+}
+
+async fn query_device_details(
+    addr: &UsbmuxdAddr,
+    udid_hint: &str,
+    provider: &UsbmuxdProvider,
+) -> Result<(String, String, String, String), String> {
+    let mut tried_pair = false;
+    loop {
+        let mut ld = LockdownClient::connect(provider)
+            .await
+            .map_err(|e| format!("Lockdown connect: {e}"))?;
+        let session_res = match provider.get_pairing_file().await {
+            Ok(pf) => ld.start_session(&pf).await.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+
+        if let Err(err) = session_res {
+            if !tried_pair {
+                tried_pair = true;
+                drop(ld);
+                auto_pair_usb(addr, udid_hint, provider).await?;
+                continue;
+            }
+            return Err(format!("Lockdown session: {err}"));
+        }
+
+        let get = |r: Result<plist::Value, idevice::IdeviceError>| {
+            r.ok()
+                .and_then(|v| v.as_string().map(str::to_string))
+                .unwrap_or_default()
+        };
+        let name = get(ld.get_value(Some("DeviceName"), None).await);
+        let udid = get(ld.get_value(Some("UniqueDeviceID"), None).await);
+        let ver = get(ld.get_value(Some("ProductVersion"), None).await);
+        let model = get(ld.get_value(Some("ProductType"), None).await);
+        return Ok((
+            if name.is_empty() { "iPhone/iPad".into() } else { name },
+            if udid.is_empty() { udid_hint.to_string() } else { udid },
+            ver,
+            model,
+        ));
+    }
 }
 
 async fn reconnect(addr: &UsbmuxdAddr, udid: &str) -> Result<UsbmuxdProvider, String> {
@@ -575,10 +673,11 @@ async fn main() {
         .unwrap_or_else(|| fail(4, "Lựa chọn thiết bị không hợp lệ."))
     };
 
+    let udid_hint = devices[chosen_idx].udid.clone();
     let provider = devices[chosen_idx]
         .clone()
         .to_provider(addr.clone(), MACHINE_NAME);
-    let (dev_name, udid, ios_ver, model) = query_device_details(&provider)
+    let (dev_name, udid, ios_ver, model) = query_device_details(&addr, &udid_hint, &provider)
         .await
         .unwrap_or_else(|e| fail(5, e));
     println!(
