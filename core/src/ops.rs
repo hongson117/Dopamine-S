@@ -65,6 +65,13 @@ fn explain(prefix: &str, err: &Report) -> String {
     format!("{prefix}: {one_line}")
 }
 
+pub fn profile_status_sync(req: &Value) -> Value {
+    match profile_status_op(req) {
+        Ok(v) => v,
+        Err(e) => e.to_json(),
+    }
+}
+
 pub async fn dispatch(op: &str, req: &Value, ui: Ui) -> Value {
     let op_id = s(req, "op_id");
     let budget = req
@@ -77,10 +84,10 @@ pub async fn dispatch(op: &str, req: &Value, ui: Ui) -> Value {
 
     let res: Result<Value, OpError> = match op {
         "profile_status" => profile_status_op(req),
-        "host_device" => host_device_op(req, &op_ctx).await,
-        "account_login" => account_login_op(req, ui, &op_ctx).await,
-        "self_renew" => self_renew_op(req, ui, &op_ctx).await,
-        "self_renew_p12" => self_renew_p12_op(req, ui, &op_ctx).await,
+        "host_device" => Box::pin(host_device_op(req, &op_ctx)).await,
+        "account_login" => Box::pin(account_login_op(req, ui, &op_ctx)).await,
+        "self_renew" => Box::pin(self_renew_op(req, ui, &op_ctx)).await,
+        "self_renew_p12" => Box::pin(self_renew_p12_op(req, ui, &op_ctx)).await,
         _ => Err(OpError::new(
             "unknown_op",
             "failed",

@@ -45,123 +45,127 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 @end
 
 static void ds_c_event_callback(void *ctx, const char *jsonEvent) {
-    if (!ctx || !jsonEvent) return;
-    DORenewManager *mgr = (__bridge DORenewManager *)ctx;
-    NSData *data = [NSData dataWithBytes:jsonEvent length:strlen(jsonEvent)];
-    NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![dict isKindOfClass:[NSDictionary class]]) return;
-    NSString *stage = [dict[@"stage"] isKindOfClass:[NSString class]] ? dict[@"stage"] : @"";
-    double progress = [dict[@"progress"] isKindOfClass:[NSNumber class]] ? [dict[@"progress"] doubleValue] : -1.0;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (stage.length > 0) {
-            mgr.progressStage = stage;
-        }
-        if (progress >= 0.0) {
-            mgr.progressFraction = progress;
-        }
-        [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:mgr];
-    });
+    @autoreleasepool {
+        if (!ctx || !jsonEvent) return;
+        DORenewManager *mgr = (__bridge DORenewManager *)ctx;
+        NSData *data = [NSData dataWithBytes:jsonEvent length:strlen(jsonEvent)];
+        NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![dict isKindOfClass:[NSDictionary class]]) return;
+        NSString *stage = [dict[@"stage"] isKindOfClass:[NSString class]] ? dict[@"stage"] : @"";
+        double progress = [dict[@"progress"] isKindOfClass:[NSNumber class]] ? [dict[@"progress"] doubleValue] : -1.0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (stage.length > 0) {
+                mgr.progressStage = stage;
+            }
+            if (progress >= 0.0) {
+                mgr.progressFraction = progress;
+            }
+            [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:mgr];
+        });
+    }
 }
 
 static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *outBuf, size_t outCap) {
-    if (!ctx || !jsonQuestion || !outBuf || outCap == 0) return -1;
-    DORenewManager *mgr = (__bridge DORenewManager *)ctx;
-    NSData *data = [NSData dataWithBytes:jsonQuestion length:strlen(jsonQuestion)];
-    NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![dict isKindOfClass:[NSDictionary class]]) return -1;
+    @autoreleasepool {
+        if (!ctx || !jsonQuestion || !outBuf || outCap == 0) return -1;
+        DORenewManager *mgr = (__bridge DORenewManager *)ctx;
+        NSData *data = [NSData dataWithBytes:jsonQuestion length:strlen(jsonQuestion)];
+        NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![dict isKindOfClass:[NSDictionary class]]) return -1;
 
-    NSString *kind = [dict[@"kind"] isKindOfClass:[NSString class]] ? dict[@"kind"] : @"";
-    __block NSString *answer = nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        NSString *kind = [dict[@"kind"] isKindOfClass:[NSString class]] ? dict[@"kind"] : @"";
+        __block NSString *answer = nil;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *presenter = mgr.presenterViewController;
-        if (!presenter) {
-            for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-                if ([scene isKindOfClass:[UIWindowScene class]]) {
-                    UIWindowScene *ws = (UIWindowScene *)scene;
-                    for (UIWindow *w in ws.windows) {
-                        if (w.isKeyWindow && w.rootViewController) {
-                            presenter = w.rootViewController;
-                            while (presenter.presentedViewController) {
-                                presenter = presenter.presentedViewController;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *presenter = mgr.presenterViewController;
+            if (!presenter) {
+                for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                    if ([scene isKindOfClass:[UIWindowScene class]]) {
+                        UIWindowScene *ws = (UIWindowScene *)scene;
+                        for (UIWindow *w in ws.windows) {
+                            if (w.isKeyWindow && w.rootViewController) {
+                                presenter = w.rootViewController;
+                                while (presenter.presentedViewController) {
+                                    presenter = presenter.presentedViewController;
+                                }
+                                break;
                             }
-                            break;
                         }
                     }
                 }
             }
-        }
-        if (!presenter) {
-            dispatch_semaphore_signal(sem);
-            return;
-        }
+            if (!presenter) {
+                dispatch_semaphore_signal(sem);
+                return;
+            }
 
-        if ([kind isEqualToString:@"2fa"]) {
-            NSString *lastErr = [dict[@"last_error"] isKindOfClass:[NSString class]] ? dict[@"last_error"] : nil;
-            NSString *msg = lastErr.length > 0
-                ? [NSString stringWithFormat:@"Mã trước không hợp lệ (%@). Nhập mã 6 số Apple ID:", lastErr]
-                : @"Nhập mã xác thực 2 bước (6 số) từ thiết bị tin cậy của bạn:";
-            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Xác thực 2 bước Apple ID"
-                                                                        message:msg
-                                                                 preferredStyle:UIAlertControllerStyleAlert];
-            [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-                tf.placeholder = @"123456";
-                tf.keyboardType = UIKeyboardTypeNumberPad;
-            }];
-            [ac addAction:[UIAlertAction actionWithTitle:@"Gửi SMS" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-                answer = @"sms";
-                dispatch_semaphore_signal(sem);
-            }]];
-            [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
-                answer = nil;
-                dispatch_semaphore_signal(sem);
-            }]];
-            [ac addAction:[UIAlertAction actionWithTitle:@"Xác nhận" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-                answer = ac.textFields.firstObject.text ?: @"";
-                dispatch_semaphore_signal(sem);
-            }]];
-            [presenter presentViewController:ac animated:YES completion:nil];
-            return;
-        }
-
-        if ([kind isEqualToString:@"revoke_cert"]) {
-            NSArray *certs = [dict[@"certs"] isKindOfClass:[NSArray class]] ? dict[@"certs"] : @[];
-            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Đạt giới hạn chứng chỉ Apple ID"
-                                                                        message:@"Chọn 1 chứng chỉ cũ để thu hồi rồi tiếp tục gia hạn Dopamine-S:"
-                                                                 preferredStyle:UIAlertControllerStyleActionSheet];
-            for (NSDictionary *c in certs) {
-                if (![c isKindOfClass:[NSDictionary class]]) continue;
-                NSString *name = [c[@"name"] isKindOfClass:[NSString class]] ? c[@"name"] : @"Certificate";
-                NSString *serial = [c[@"serial"] isKindOfClass:[NSString class]] ? c[@"serial"] : @"";
-                if (serial.length == 0) continue;
-                NSString *title = [NSString stringWithFormat:@"Thu hồi: %@ (%@)", name, serial];
-                [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-                    answer = serial;
+            if ([kind isEqualToString:@"2fa"]) {
+                NSString *lastErr = [dict[@"last_error"] isKindOfClass:[NSString class]] ? dict[@"last_error"] : nil;
+                NSString *msg = lastErr.length > 0
+                    ? [NSString stringWithFormat:@"Mã trước không hợp lệ (%@). Nhập mã 6 số Apple ID:", lastErr]
+                    : @"Nhập mã xác thực 2 bước (6 số) từ thiết bị tin cậy của bạn:";
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Xác thực 2 bước Apple ID"
+                                                                            message:msg
+                                                                     preferredStyle:UIAlertControllerStyleAlert];
+                [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+                    tf.placeholder = @"123456";
+                    tf.keyboardType = UIKeyboardTypeNumberPad;
+                }];
+                [ac addAction:[UIAlertAction actionWithTitle:@"Gửi SMS" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                    answer = @"sms";
                     dispatch_semaphore_signal(sem);
                 }]];
+                [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+                    answer = nil;
+                    dispatch_semaphore_signal(sem);
+                }]];
+                [ac addAction:[UIAlertAction actionWithTitle:@"Xác nhận" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                    answer = ac.textFields.firstObject.text ?: @"";
+                    dispatch_semaphore_signal(sem);
+                }]];
+                [presenter presentViewController:ac animated:YES completion:nil];
+                return;
             }
-            [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
-                answer = nil;
-                dispatch_semaphore_signal(sem);
-            }]];
-            if (ac.popoverPresentationController) {
-                ac.popoverPresentationController.sourceView = presenter.view;
-                ac.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
+
+            if ([kind isEqualToString:@"revoke_cert"]) {
+                NSArray *certs = [dict[@"certs"] isKindOfClass:[NSArray class]] ? dict[@"certs"] : @[];
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Đạt giới hạn chứng chỉ Apple ID"
+                                                                            message:@"Chọn 1 chứng chỉ cũ để thu hồi rồi tiếp tục gia hạn Dopamine-S:"
+                                                                     preferredStyle:UIAlertControllerStyleActionSheet];
+                for (NSDictionary *c in certs) {
+                    if (![c isKindOfClass:[NSDictionary class]]) continue;
+                    NSString *name = [c[@"name"] isKindOfClass:[NSString class]] ? c[@"name"] : @"Certificate";
+                    NSString *serial = [c[@"serial"] isKindOfClass:[NSString class]] ? c[@"serial"] : @"";
+                    if (serial.length == 0) continue;
+                    NSString *title = [NSString stringWithFormat:@"Thu hồi: %@ (%@)", name, serial];
+                    [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+                        answer = serial;
+                        dispatch_semaphore_signal(sem);
+                    }]];
+                }
+                [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+                    answer = nil;
+                    dispatch_semaphore_signal(sem);
+                }]];
+                if (ac.popoverPresentationController) {
+                    ac.popoverPresentationController.sourceView = presenter.view;
+                    ac.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
+                }
+                [presenter presentViewController:ac animated:YES completion:nil];
+                return;
             }
-            [presenter presentViewController:ac animated:YES completion:nil];
-            return;
-        }
 
-        dispatch_semaphore_signal(sem);
-    });
+            dispatch_semaphore_signal(sem);
+        });
 
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_SEC)));
-    if (answer == nil) return -1;
-    const char *utf8 = answer.UTF8String;
-    if (!utf8) return -1;
-    strlcpy(outBuf, utf8, outCap);
-    return 0;
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_SEC)));
+        if (answer == nil) return -1;
+        const char *utf8 = answer.UTF8String;
+        if (!utf8) return -1;
+        strlcpy(outBuf, utf8, outCap);
+        return 0;
+    }
 }
 
 @implementation DORenewManager
@@ -298,8 +302,8 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     if (!self.hasPairingFile || self.savedAppleID.length == 0 || !self.hasSavedPassword) return;
 
     int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
-    BOOL dueByDailyWindow = (self.lastRenewedUnix == 0) || ((now - self.lastRenewedUnix) >= 86400);
-    BOOL dueByLowDays = st.hasProfile && st.remainingDays < 5.0;
+    BOOL dueByDailyWindow = (self.lastRenewedUnix > 0) && ((now - self.lastRenewedUnix) >= 86400);
+    BOOL dueByLowDays = st.hasProfile && st.remainingDays < 5.5;
     if ((dueByDailyWindow || dueByLowDays) && [self isLoopbackVPNActive]) {
         [self appendLog:@"Đến lịch tự gia hạn hàng ngày (foreground) + VPN 10.7.0.1 sẵn sàng."];
         [self renewNowInteractive:NO forceFullReinstall:NO completion:nil];
@@ -360,7 +364,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     }
 
     int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
-    BOOL due = (self.lastRenewedUnix == 0) || ((now - self.lastRenewedUnix) >= 86400) || (st.hasProfile && st.remainingDays < 5.0);
+    BOOL due = ((self.lastRenewedUnix > 0) && ((now - self.lastRenewedUnix) >= 86400)) || (st.hasProfile && st.remainingDays < 5.5);
     if (!due) {
         [task setTaskCompletedWithSuccess:YES];
         return;

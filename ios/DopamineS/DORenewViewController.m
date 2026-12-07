@@ -84,7 +84,7 @@
     cfg.cornerStyle = UIButtonConfigurationCornerStyleMedium;
     cfg.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
     cfg.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *incoming) {
-        NSMutableDictionary *out = [incoming mutableCopy];
+        NSMutableDictionary *out = incoming ? [incoming mutableCopy] : [NSMutableDictionary dictionary];
         out[NSFontAttributeName] = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
         return out;
     };

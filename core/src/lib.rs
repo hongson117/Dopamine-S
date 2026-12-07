@@ -2,8 +2,15 @@
 //!
 //! Exposed over a minimal C ABI (`ds_init`, `ds_call`, `ds_cancel`, `ds_free`)
 //! so Dopamine's Objective-C/UIKit app can renew itself daily via LocalDevVPN
-//! (Classic Lockdown on iOS 15–16 and RemotePairing on iOS 17–26) without
-//! coupling to Swift 6 concurrency or any other sideload app.
+//! (Classic Lockdown on iOS 15–16 and RemotePairing on iOS 17–26).
+//!
+//! IMPORTANT (iOS GCD Stack Safety):
+//! iOS background GCD queues have only a ~512 KiB stack, whereas async signing/TLS
+//! state machines can exceed that if polled via `Runtime::block_on` directly on the
+//! calling GCD thread. Therefore:
+//! - Lightweight synchronous ops (`profile_status`) execute directly without async polling.
+//! - All async ops run inside a dedicated OS thread with an explicit 4 MiB stack AND
+//!   Tokio workers also use a 4 MiB stack.
 
 pub mod bridge;
 pub mod cancel;
@@ -18,6 +25,8 @@ use std::sync::OnceLock;
 use bridge::{EventFn, PromptFn, Ui};
 use serde_json::{json, Value};
 
+const ASYNC_STACK_BYTES: usize = 4 * 1024 * 1024;
+
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
 fn runtime() -> &'static tokio::runtime::Runtime {
@@ -26,6 +35,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
         let _ = isideload::init();
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
+            .thread_stack_size(ASYNC_STACK_BYTES)
             .enable_all()
             .build()
             .expect("failed to build tokio runtime")
@@ -93,7 +103,36 @@ pub extern "C" fn ds_call(
         }
     };
 
+    // Fast synchronous path (zero async state machine on caller stack).
+    if op_name == "profile_status" {
+        return into_c_json(ops::profile_status_sync(&req));
+    }
+
     let ui = Ui::new(event_cb, prompt_cb, ctx);
-    let res = runtime().block_on(async { ops::dispatch(&op_name, &req, ui).await });
+    let handle = match std::thread::Builder::new()
+        .name("ds-renew-exec".to_string())
+        .stack_size(ASYNC_STACK_BYTES)
+        .spawn(move || {
+            let rt = runtime();
+            rt.block_on(Box::pin(ops::dispatch(&op_name, &req, ui)))
+        }) {
+        Ok(h) => h,
+        Err(e) => {
+            return into_c_json(json!({
+                "ok": false,
+                "error": format!("Không khởi tạo được luồng gia hạn (4 MiB stack): {e}"),
+                "error_code": "thread_spawn_failed",
+            }));
+        }
+    };
+
+    let res = match handle.join() {
+        Ok(v) => v,
+        Err(_) => json!({
+            "ok": false,
+            "error": "Luồng gia hạn gặp lỗi bất thường (panic).",
+            "error_code": "worker_panicked",
+        }),
+    };
     into_c_json(res)
 }

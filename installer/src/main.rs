@@ -867,9 +867,26 @@ async fn main() {
                 .and_then(|v| v.as_dictionary()?.get("CFBundleIdentifier")?.as_string().map(str::to_string))
                 .unwrap_or_else(|| format!("{}.{}", pairing_setup::BASE_BUNDLE_ID, team.team_id));
 
+            let already_installed = InstallationProxyClient::connect(&provider)
+                .await
+                .ok()
+                .and_then(|mut ip| {
+                    let bid_ref = bid.clone();
+                    Some(async move {
+                        ip.get_apps(Some("User"), None)
+                            .await
+                            .ok()
+                            .is_some_and(|apps| apps.contains_key(&bid_ref))
+                    })
+                });
+            let is_upgrade = match already_installed {
+                Some(fut) => fut.await,
+                None => false,
+            };
+
             println!("{}", tr("Đang truyền & cài đặt Dopamine-S lên thiết bị…", "Uploading & installing Dopamine-S…"));
             let last_pct = std::sync::atomic::AtomicU64::new(999);
-            isideload::sideload::install::install_app_mode(&provider, &signed_app, false, move |pct| {
+            isideload::sideload::install::install_app_mode(&provider, &signed_app, is_upgrade, move |pct| {
                 let prev = last_pct.load(std::sync::atomic::Ordering::Relaxed);
                 if pct != prev && (pct % 10 == 0 || pct == 100) {
                     last_pct.store(pct, std::sync::atomic::Ordering::Relaxed);
