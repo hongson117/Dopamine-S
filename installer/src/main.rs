@@ -19,6 +19,7 @@ use idevice::{
     amfi::AmfiClient,
     installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
+    pairing_file::PairingFile,
     provider::{IdeviceProvider, UsbmuxdProvider},
     usbmuxd::{Connection, UsbmuxdAddr},
     IdeviceService,
@@ -129,6 +130,51 @@ async fn usb_devices(addr: &UsbmuxdAddr) -> Result<Vec<idevice::usbmuxd::Usbmuxd
         .collect())
 }
 
+#[derive(Debug, Clone)]
+struct UsbPairingProvider {
+    inner: UsbmuxdProvider,
+    override_pairing_bytes: Option<Vec<u8>>,
+}
+
+impl UsbPairingProvider {
+    fn new(inner: UsbmuxdProvider, override_pairing_bytes: Option<Vec<u8>>) -> Self {
+        Self {
+            inner,
+            override_pairing_bytes,
+        }
+    }
+}
+
+impl IdeviceProvider for UsbPairingProvider {
+    fn connect(
+        &self,
+        port: u16,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<idevice::Idevice, idevice::IdeviceError>> + Send>,
+    > {
+        self.inner.connect(port)
+    }
+
+    fn label(&self) -> &str {
+        self.inner.label()
+    }
+
+    fn get_pairing_file(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<PairingFile, idevice::IdeviceError>> + Send>,
+    > {
+        if let Some(bytes) = self.override_pairing_bytes.clone() {
+            return Box::pin(async move { PairingFile::from_bytes(&bytes) });
+        }
+        self.inner.get_pairing_file()
+    }
+}
+
+fn cached_pairing_path(udid: &str) -> PathBuf {
+    storage_dir().join("pairings").join(format!("{udid}.plist"))
+}
+
 fn random_uuid_v4() -> String {
     use ring::rand::{SecureRandom, SystemRandom};
     let mut b = [0u8; 16];
@@ -145,8 +191,8 @@ fn random_uuid_v4() -> String {
 async fn auto_pair_usb(
     addr: &UsbmuxdAddr,
     udid: &str,
-    provider: &UsbmuxdProvider,
-) -> Result<(), String> {
+    provider: &UsbPairingProvider,
+) -> Result<Vec<u8>, String> {
     println!(
         "\n{}",
         tr(
@@ -198,14 +244,18 @@ async fn auto_pair_usb(
     let bytes = pf
         .serialize()
         .map_err(|e| format!("Serialize pairing record: {e}"))?;
-    let mut mux_save = addr
-        .connect(0)
-        .await
-        .map_err(|e| platform_usbmux_hint(&e))?;
-    mux_save
-        .save_pair_record(udid, bytes)
-        .await
-        .map_err(|e| format!("SavePairRecord failed: {e}"))?;
+
+    // Persist locally in installer storage so Windows AMDS SavePairRecord quirks never block install.
+    let cache_path = cached_pairing_path(udid);
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&cache_path, &bytes);
+
+    // Best-effort sync to system usbmuxd (works on macOS/Linux; Windows AMDS may reject without DeviceID).
+    if let Ok(mut mux_save) = addr.connect(0).await {
+        let _ = mux_save.save_pair_record(udid, bytes.clone()).await;
+    }
 
     println!(
         "{}",
@@ -214,14 +264,24 @@ async fn auto_pair_usb(
             "✓ USB Trust pairing succeeded!"
         )
     );
-    Ok(())
+    Ok(bytes)
 }
 
 async fn query_device_details(
     addr: &UsbmuxdAddr,
     udid_hint: &str,
-    provider: &UsbmuxdProvider,
+    provider: &mut UsbPairingProvider,
 ) -> Result<(String, String, String, String), String> {
+    // Load previously cached pairing record from our own installer storage if present.
+    if provider.override_pairing_bytes.is_none() {
+        if let Ok(cached) = std::fs::read(cached_pairing_path(udid_hint)) {
+            if PairingFile::from_bytes(&cached).is_ok() {
+                provider.override_pairing_bytes = Some(cached);
+            }
+        }
+    }
+
+    let mut tried_system_fallback = false;
     let mut tried_pair = false;
     loop {
         let mut ld = LockdownClient::connect(provider)
@@ -233,10 +293,17 @@ async fn query_device_details(
         };
 
         if let Err(err) = session_res {
+            drop(ld);
+            if provider.override_pairing_bytes.is_some() && !tried_system_fallback {
+                // Local cached record may be stale; try system usbmuxd record once before prompting Trust.
+                tried_system_fallback = true;
+                provider.override_pairing_bytes = None;
+                continue;
+            }
             if !tried_pair {
                 tried_pair = true;
-                drop(ld);
-                auto_pair_usb(addr, udid_hint, provider).await?;
+                let fresh_bytes = auto_pair_usb(addr, udid_hint, provider).await?;
+                provider.override_pairing_bytes = Some(fresh_bytes);
                 continue;
             }
             return Err(format!("Lockdown session: {err}"));
@@ -260,11 +327,18 @@ async fn query_device_details(
     }
 }
 
-async fn reconnect(addr: &UsbmuxdAddr, udid: &str) -> Result<UsbmuxdProvider, String> {
+async fn reconnect(
+    addr: &UsbmuxdAddr,
+    udid: &str,
+    override_pairing_bytes: Option<Vec<u8>>,
+) -> Result<UsbPairingProvider, String> {
     for _ in 0..90 {
         if let Ok(Ok(devices)) = tokio::time::timeout(Duration::from_secs(3), usb_devices(addr)).await {
             if let Some(d) = devices.into_iter().find(|d| d.udid == udid) {
-                return Ok(d.to_provider(addr.clone(), MACHINE_NAME));
+                return Ok(UsbPairingProvider::new(
+                    d.to_provider(addr.clone(), MACHINE_NAME),
+                    override_pairing_bytes,
+                ));
             }
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -280,15 +354,16 @@ async fn ensure_developer_mode(
     addr: &UsbmuxdAddr,
     udid: &str,
     ios_version: &str,
-) -> Result<UsbmuxdProvider, String> {
+    override_pairing_bytes: Option<Vec<u8>>,
+) -> Result<UsbPairingProvider, String> {
     let major = parse_ios_major(ios_version);
     if major < 16 {
         // Developer Mode was introduced in iOS 16.0; iOS 15.x does not need this step.
-        return reconnect(addr, udid).await;
+        return reconnect(addr, udid, override_pairing_bytes).await;
     }
 
     for _ in 0..3 {
-        let provider = reconnect(addr, udid).await?;
+        let provider = reconnect(addr, udid, override_pairing_bytes.clone()).await?;
         let mut amfi = match AmfiClient::connect(&provider).await {
             Ok(c) => c,
             Err(_) => return Ok(provider),
@@ -442,7 +517,7 @@ fn find_default_ipa() -> PathBuf {
     exe_dir.join("Dopamine-S.ipa")
 }
 
-async fn find_installed_dopamine_s(provider: &UsbmuxdProvider) -> Result<String, String> {
+async fn find_installed_dopamine_s(provider: &impl IdeviceProvider) -> Result<String, String> {
     let apps = InstallationProxyClient::connect(provider)
         .await
         .map_err(|e| e.to_string())?
@@ -674,10 +749,13 @@ async fn main() {
     };
 
     let udid_hint = devices[chosen_idx].udid.clone();
-    let provider = devices[chosen_idx]
-        .clone()
-        .to_provider(addr.clone(), MACHINE_NAME);
-    let (dev_name, udid, ios_ver, model) = query_device_details(&addr, &udid_hint, &provider)
+    let mut provider = UsbPairingProvider::new(
+        devices[chosen_idx]
+            .clone()
+            .to_provider(addr.clone(), MACHINE_NAME),
+        None,
+    );
+    let (dev_name, udid, ios_ver, model) = query_device_details(&addr, &udid_hint, &mut provider)
         .await
         .unwrap_or_else(|e| fail(5, e));
     println!(
@@ -812,9 +890,14 @@ async fn main() {
     };
 
     // Prepare Developer Mode (iOS 16+ only) and transfer pairing file for standalone daily auto-renew.
-    let ready_provider = ensure_developer_mode(&addr, &udid, &ios_ver)
-        .await
-        .unwrap_or_else(|e| fail(14, e));
+    let ready_provider = ensure_developer_mode(
+        &addr,
+        &udid,
+        &ios_ver,
+        provider.override_pairing_bytes.clone(),
+    )
+    .await
+    .unwrap_or_else(|e| fail(14, e));
 
     let owner_ref = owner_sync
         .as_ref()
