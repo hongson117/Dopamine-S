@@ -33,7 +33,7 @@ use isideload::{
     sideload::builder::{MaxCertsBehavior, SideloaderBuilder},
     util::{callbacks::MaxCertsCallbackFuture, fs_storage::FsStorage},
 };
-use p12_keystore::KeyStore;
+use p12_keystore::{KeyStore, Pkcs12ImportPolicy};
 use pairing_setup::{
     app_id_matches, is_english, parse_ios_major, selection, set_english, sha256_hex, tr,
     transfer_setup_files,
@@ -388,14 +388,14 @@ fn sign_with_p12(
         .map_err(|e| format!("File .mobileprovision không hợp lệ: {e}"))?;
     let team_id = profile.team_id().to_string();
 
-    let keystore = KeyStore::from_pkcs12(&p12_bytes, p12_pass)
+    let keystore = KeyStore::from_pkcs12(&p12_bytes, p12_pass, Pkcs12ImportPolicy::Relaxed)
         .map_err(|e| format!("Mở file .p12 thất bại (kiểm tra mật khẩu): {e}"))?;
     let mut found_key: Option<rsa::RsaPrivateKey> = None;
     let mut found_cert: Option<x509_cert::Certificate> = None;
     let mut cert_chain: Vec<x509_cert::Certificate> = Vec::new();
     for (_alias, entry) in keystore.entries() {
         if let p12_keystore::KeyStoreEntry::PrivateKeyChain(chain) = entry {
-            if let Ok(key) = rsa::RsaPrivateKey::from_pkcs8_der(chain.key()) {
+            if let Ok(key) = rsa::RsaPrivateKey::from_pkcs8_der(chain.key().as_der()) {
                 let certs: Vec<x509_cert::Certificate> = chain
                     .certs()
                     .iter()
