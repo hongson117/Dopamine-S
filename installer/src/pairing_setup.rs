@@ -227,8 +227,9 @@ async fn atomic_replace(
     Ok(())
 }
 
-/// Enables `EnableWifiDebugging = true` on the trusted USB session so `10.7.0.1` loopback VPN
-/// reaches `lockdownd` (iOS 15-16) and `remotepairingd` (iOS 17-26).
+/// Enables Wi-Fi Lockdown (`EnableWifiConnections` on iOS 15-16 AND `EnableWifiDebugging` on iOS 17+)
+/// on the trusted USB session so `10.7.0.1` loopback VPN reaches `lockdownd` / `remotepairingd`.
+/// Missing keys on a given iOS version are tolerated so pairing.plist transfer always completes.
 pub async fn prepare_wireless(provider: &impl IdeviceProvider, expected_udid: &str) -> Result<(), String> {
     bounded(async {
         let mut ld = LockdownClient::connect(provider)
@@ -246,18 +247,42 @@ pub async fn prepare_wireless(provider: &impl IdeviceProvider, expected_udid: &s
             return Err("Connected USB device changed unexpectedly.".into());
         }
         let domain = Some("com.apple.mobile.wireless_lockdown");
-        let cur = ld.get_value(Some("EnableWifiDebugging"), domain).await.ok();
-        if cur.as_ref().and_then(|v| v.as_boolean()) != Some(true) {
+
+        // iOS 15-16 uses `EnableWifiConnections`; iOS 17+ adds `EnableWifiDebugging`.
+        let mut enabled_any = false;
+        for key in ["EnableWifiConnections", "EnableWifiDebugging"] {
+            let cur = ld.get_value(Some(key), domain).await.ok();
+            if cur.as_ref().and_then(|v| v.as_boolean()) == Some(true) {
+                enabled_any = true;
+                continue;
+            }
+            match ld
+                .set_value(key, plist::Value::Boolean(true), domain)
+                .await
+            {
+                Ok(()) => {
+                    enabled_any = true;
+                    println!(
+                        "{} ({key})",
+                        tr(
+                            "✓ Đã bật kết nối Wi-Fi Lockdown cho LocalDevVPN",
+                            "✓ Enabled Wi-Fi Lockdown for LocalDevVPN"
+                        )
+                    );
+                }
+                Err(_) => {
+                    // Key unsupported on this iOS major version (e.g. EnableWifiDebugging on iOS 15-16).
+                }
+            }
+        }
+        if !enabled_any {
             println!(
                 "{}",
                 tr(
-                    "Đang bật kết nối phát triển qua Wi-Fi (EnableWifiDebugging) để dùng LocalDevVPN…",
-                    "Enabling Wi-Fi development debugging for LocalDevVPN loopback…"
+                    "[!] Lưu ý: iOS không chấp nhận bật tự động Wi-Fi Lockdown qua USB (vẫn tiếp tục chép pairing.plist).",
+                    "[!] Note: iOS declined automatic Wi-Fi Lockdown toggle (continuing pairing.plist transfer)."
                 )
             );
-            ld.set_value("EnableWifiDebugging", plist::Value::Boolean(true), domain)
-                .await
-                .map_err(|e| format!("Không bật được EnableWifiDebugging: {e}"))?;
         }
         Ok(())
     })
