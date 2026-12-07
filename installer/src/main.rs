@@ -665,7 +665,7 @@ async fn main() {
             let mut sideloader = SideloaderBuilder::new(dev, email.clone())
                 .storage(Box::new(FsStorage::new(store_root.clone())))
                 .machine_name(MACHINE_NAME.to_string())
-                .max_certs_behavior(MaxCertsBehavior::Prompt(Box::new(revoke_prompt)))
+                .max_certs_behavior(MaxCertsBehavior::Prompt(revoke_prompt))
                 .build();
             sideloader.set_device_type(Some(DeveloperDeviceType::Ios));
 

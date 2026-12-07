@@ -17,7 +17,7 @@ use isideload::dev::devices::DevicesApi;
 use isideload::dev::teams::{DeveloperTeam, TeamsApi};
 use isideload::sideload::builder::{MaxCertsBehavior, SideloaderBuilder};
 use isideload::sideload::cert_identity::CertificateIdentity;
-use isideload::util::callbacks::MaxCertsCallbackFuture;
+use isideload::util::callbacks::{MaxCertsCallbackBox, MaxCertsCallbackFuture};
 use isideload::util::fs_storage::FsStorage;
 use rootcause::Report;
 use serde_json::{json, Value};
@@ -237,7 +237,7 @@ async fn account_login_op(
     op_ctx: &Arc<OpContext>,
 ) -> Result<Value, OpError> {
     let mut account = login_apple_account(req, ui, op_ctx).await?;
-    let dev = DeveloperSession::from_account(&mut account)
+    let mut dev = DeveloperSession::from_account(&mut account)
         .await
         .map_err(|e| OpError::classify(explain("Không mở được phiên Developer", &e)))?;
     let teams = dev
@@ -261,11 +261,11 @@ async fn account_login_op(
     }))
 }
 
-fn revoke_behavior(interactive: bool, ui: Ui) -> MaxCertsBehavior {
+fn revoke_behavior(interactive: bool, ui: Ui) -> MaxCertsBehavior<MaxCertsCallbackBox> {
     if !interactive {
         return MaxCertsBehavior::Error;
     }
-    let cb: Box<dyn Fn(Vec<DevelopmentCertificate>) -> MaxCertsCallbackFuture + Send + Sync> =
+    let cb: MaxCertsCallbackBox =
         Box::new(move |certs: Vec<DevelopmentCertificate>| {
             let ui_inner = ui;
             Box::pin(async move {
@@ -569,7 +569,7 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
 
     let email = s(req, "apple_id").trim().to_string();
     let mut account = login_apple_account(req, ui, op_ctx).await?;
-    let dev = DeveloperSession::from_account(&mut account)
+    let mut dev = DeveloperSession::from_account(&mut account)
         .await
         .map_err(|e| OpError::classify(explain("Không mở được phiên Developer", &e)))?;
     let teams = dev

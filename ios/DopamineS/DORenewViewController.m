@@ -381,8 +381,10 @@
 
 - (void)didTapShortcutsGuide {
     NSString *guide =
-        @"Để iPhone/iPad tự gia hạn mỗi ngày ổn định nhất (kể cả trên iOS 15–16):\n\n"
-        @"1. Mở app Phím tắt (Shortcuts) → Tự động hóa → dấu (+) → Thời gian trong ngày (ví dụ 03:00 hàng ngày, chọn Chạy ngay lập tức).\n"
+        @"Để iPhone/iPad tự gia hạn mỗi ngày ổn định nhất (cả iOS 15–16 lẫn iOS 17–26):\n\n"
+        @"1. Mở app Phím tắt (Shortcuts) → Tự động hóa → dấu (+) → Thời gian trong ngày (hoặc Khi kết nối nguồn sạc).\n"
+        @"   • iOS 15–16: TẮT \"Hỏi trước khi chạy\" (Ask Before Running).\n"
+        @"   • iOS 17–26: chọn \"Chạy ngay lập tức\" (Run Immediately).\n"
         @"2. Thêm tác vụ: Mở URL (Open URLs) → nhập: localdevvpn://enable?scheme=dopamine-s\n"
         @"3. Chờ 3 giây (Wait 3 seconds) → thêm tác vụ Mở URL: dopamine-s://refresh\n\n"
         @"Khi chạy, Dopamine-S tự bật LocalDevVPN, gia hạn nhanh 7 ngày trong ~2 giây qua misagent và thông báo kết quả.";
