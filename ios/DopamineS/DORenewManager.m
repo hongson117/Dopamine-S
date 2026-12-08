@@ -14,11 +14,35 @@
 
 NSNotificationName const DORenewStatusDidChangeNotification = @"DORenewStatusDidChangeNotification";
 
-static NSString *const kDSKeychainService       = @"com.hongson117.dopamines.keychain";
+static BOOL ds_is_roothide_bundle(void) {
+    NSString *bid = [NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @"";
+    if ([bid containsString:@"roothide"]) return YES;
+    NSString *marker = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"Dopamine.roothide"];
+    return [[NSFileManager defaultManager] fileExistsAtPath:marker];
+}
+
+static NSString *ds_keychain_service(void) {
+    return ds_is_roothide_bundle()
+        ? @"com.hongson117.dopamines-roothide.keychain"
+        : @"com.hongson117.dopamines.keychain";
+}
 static NSString *const kDSKeychainPasswordKey   = @"apple_id_password";
-static NSString *const kDSAppRefreshTaskID      = @"com.hongson117.dopamines.apprefresh";
-static NSString *const kDSProcessingTaskID      = @"com.hongson117.dopamines.processing";
-static NSString *const kDSURLScheme             = @"dopamine-s";
+static NSString *ds_app_refresh_task_id(void) {
+    return ds_is_roothide_bundle()
+        ? @"com.hongson117.dopamines-roothide.apprefresh"
+        : @"com.hongson117.dopamines.apprefresh";
+}
+static NSString *ds_processing_task_id(void) {
+    return ds_is_roothide_bundle()
+        ? @"com.hongson117.dopamines-roothide.processing"
+        : @"com.hongson117.dopamines.processing";
+}
+static NSString *ds_url_scheme(void) {
+    return ds_is_roothide_bundle() ? @"dopamine-s-rh" : @"dopamine-s";
+}
+static NSString *ds_storage_folder_name(void) {
+    return ds_is_roothide_bundle() ? @"Dopamine-S-Roothide" : @"Dopamine-S";
+}
 static NSString *const kDSLocalDevVPNStoreURL   = @"https://apps.apple.com/app/id6755608044";
 
 static NSString *const kPrefAutoRenewEnabled    = @"ds_daily_auto_renew_enabled";
@@ -203,12 +227,24 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     return self;
 }
 
+- (BOOL)isRootHideVariant {
+    return ds_is_roothide_bundle();
+}
+
+- (NSString *)urlScheme {
+    return ds_url_scheme();
+}
+
+- (NSString *)appDisplayTitle {
+    return ds_is_roothide_bundle() ? @"Dopamine-RH (RootHide)" : @"Dopamine-S";
+}
+
 #pragma mark - Private Storage (Excluded From Backup + USB Staging Ingestion)
 
 - (NSString *)privateStoragePath {
     NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
     NSString *base = paths.firstObject ?: NSTemporaryDirectory();
-    NSString *dir = [[base stringByAppendingPathComponent:@"Dopamine-S"] stringByAppendingPathComponent:@"Storage"];
+    NSString *dir = [[base stringByAppendingPathComponent:ds_storage_folder_name()] stringByAppendingPathComponent:@"Storage"];
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:dir]) {
         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -320,17 +356,19 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 
 - (BOOL)handleIncomingURL:(NSURL *)url {
     if (!url) return NO;
-    if (![url.scheme.lowercaseString isEqualToString:kDSURLScheme]) return NO;
+    if (![url.scheme.lowercaseString isEqualToString:ds_url_scheme()]) return NO;
     NSString *host = url.host.lowercaseString ?: @"";
     if ([host isEqualToString:@"refresh"] || [host isEqualToString:@"renew"]) {
         [self ingestUSBStagedFilesIfNeeded];
-        [self appendLog:@"Nhận lệnh tự động hóa dopamine-s://refresh."];
+        [self appendLog:[NSString stringWithFormat:@"Nhận lệnh tự động hóa %@://refresh.", ds_url_scheme()]];
         if (![self isLoopbackVPNActive]) {
             [self openLocalDevVPNOrStoreAndPendingRenew:YES];
             return YES;
         }
         [self renewNowInteractive:NO forceFullReinstall:NO completion:^(BOOL ok, NSString *msg) {
-            [self postLocalNotificationWithTitle:ok ? @"Dopamine-S đã gia hạn 7 ngày" : @"Dopamine-S chưa gia hạn được"
+            [self postLocalNotificationWithTitle:ok
+                                           ? [NSString stringWithFormat:@"%@ đã gia hạn 7 ngày", self.appDisplayTitle]
+                                           : [NSString stringWithFormat:@"%@ chưa gia hạn được", self.appDisplayTitle]
                                             body:msg];
         }];
         return YES;
@@ -341,12 +379,12 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 - (void)registerBackgroundTasks {
     BGTaskScheduler *scheduler = [BGTaskScheduler sharedScheduler];
     __weak typeof(self) weakSelf = self;
-    [scheduler registerForTaskWithIdentifier:kDSAppRefreshTaskID
+    [scheduler registerForTaskWithIdentifier:ds_app_refresh_task_id()
                                   usingQueue:nil
                                launchHandler:^(__kindof BGTask * _Nonnull task) {
         [weakSelf handleBackgroundTask:task budgetSeconds:22];
     }];
-    [scheduler registerForTaskWithIdentifier:kDSProcessingTaskID
+    [scheduler registerForTaskWithIdentifier:ds_processing_task_id()
                                   usingQueue:nil
                                launchHandler:^(__kindof BGTask * _Nonnull task) {
         [weakSelf handleBackgroundTask:task budgetSeconds:50];
@@ -355,7 +393,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 
 - (void)scheduleNextBackgroundCheck {
     if (!self.dailyAutoRenewEnabled) return;
-    BGAppRefreshTaskRequest *req = [[BGAppRefreshTaskRequest alloc] initWithIdentifier:kDSAppRefreshTaskID];
+    BGAppRefreshTaskRequest *req = [[BGAppRefreshTaskRequest alloc] initWithIdentifier:ds_app_refresh_task_id()];
     req.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:6 * 3600];
     NSError *err = nil;
     [[BGTaskScheduler sharedScheduler] submitTaskRequest:req error:&err];
@@ -448,7 +486,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 - (nullable NSString *)readKeychainPassword {
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: kDSKeychainService,
+        (__bridge id)kSecAttrService: ds_keychain_service(),
         (__bridge id)kSecAttrAccount: kDSKeychainPasswordKey,
         (__bridge id)kSecReturnData: @YES,
         (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne,
@@ -468,7 +506,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     self.savedAppleID = [appleID stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSDictionary *delQuery = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: kDSKeychainService,
+        (__bridge id)kSecAttrService: ds_keychain_service(),
         (__bridge id)kSecAttrAccount: kDSKeychainPasswordKey,
     };
     SecItemDelete((__bridge CFDictionaryRef)delQuery);
@@ -476,7 +514,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
         NSData *pwData = [password dataUsingEncoding:NSUTF8StringEncoding];
         NSDictionary *addQuery = @{
             (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-            (__bridge id)kSecAttrService: kDSKeychainService,
+            (__bridge id)kSecAttrService: ds_keychain_service(),
             (__bridge id)kSecAttrAccount: kDSKeychainPasswordKey,
             (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             (__bridge id)kSecValueData: pwData,
@@ -490,7 +528,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     self.savedAppleID = nil;
     NSDictionary *delQuery = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: kDSKeychainService,
+        (__bridge id)kSecAttrService: ds_keychain_service(),
         (__bridge id)kSecAttrAccount: kDSKeychainPasswordKey,
     };
     SecItemDelete((__bridge CFDictionaryRef)delQuery);
@@ -543,7 +581,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
         [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kPrefPendingVPNRenew];
     }
     NSURL *target = [self isLocalDevVPNInstalled]
-        ? [NSURL URLWithString:[NSString stringWithFormat:@"localdevvpn://enable?scheme=%@", kDSURLScheme]]
+        ? [NSURL URLWithString:[NSString stringWithFormat:@"localdevvpn://enable?scheme=%@", ds_url_scheme()]]
         : [NSURL URLWithString:kDSLocalDevVPNStoreURL];
     if (target) {
         [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:nil];

@@ -27,29 +27,51 @@ def patch_file_once(path: Path, anchor: str, replacement: str, marker: str) -> N
     print(f"[patched] {path}")
 
 
-def patch_info_plist(plist_path: Path) -> None:
+VARIANT_CONFIG = {
+    "rootless": {
+        "bundle_id": "com.hongson117.dopamines",
+        "display_name": "Dopamine-S",
+        "url_name": "com.hongson117.dopamines.callback",
+        "url_scheme": "dopamine-s",
+        "bg_tasks": [
+            "com.hongson117.dopamines.apprefresh",
+            "com.hongson117.dopamines.processing",
+        ],
+    },
+    "roothide": {
+        "bundle_id": "com.hongson117.dopamines-roothide",
+        "display_name": "Dopamine-RH",
+        "url_name": "com.hongson117.dopamines-roothide.callback",
+        "url_scheme": "dopamine-s-rh",
+        "bg_tasks": [
+            "com.hongson117.dopamines-roothide.apprefresh",
+            "com.hongson117.dopamines-roothide.processing",
+        ],
+    },
+}
+
+
+def patch_info_plist(plist_path: Path, cfg: dict) -> None:
     with plist_path.open("rb") as f:
         info = plistlib.load(f)
 
-    info["CFBundleDisplayName"] = "Dopamine-S"
+    info["CFBundleDisplayName"] = cfg["display_name"]
     # Required for USB HouseArrest `vend_documents` staging of pairing.plist on both Apple ID & .p12;
     # DORenewManager immediately moves staged files into backup-excluded Library/Application Support.
     info["UIFileSharingEnabled"] = True
-    info["LSSupportsOpeningDocumentsInPlace"] = False
+    if "LSSupportsOpeningDocumentsInPlace" not in info:
+        info["LSSupportsOpeningDocumentsInPlace"] = False
     info["UIBackgroundModes"] = ["fetch", "processing"]
-    info["BGTaskSchedulerPermittedIdentifiers"] = [
-        "com.hongson117.dopamines.apprefresh",
-        "com.hongson117.dopamines.processing",
-    ]
+    info["BGTaskSchedulerPermittedIdentifiers"] = list(cfg["bg_tasks"])
     info["CFBundleURLTypes"] = [
         {
-            "CFBundleURLName": "com.hongson117.dopamines.callback",
-            "CFBundleURLSchemes": ["dopamine-s"],
+            "CFBundleURLName": cfg["url_name"],
+            "CFBundleURLSchemes": [cfg["url_scheme"]],
         }
     ]
     info["LSApplicationQueriesSchemes"] = ["localdevvpn", "stosvpn"]
     info["NSLocalNetworkUsageDescription"] = (
-        "Dopamine-S sử dụng kết nối loopback LocalDevVPN (10.7.0.1) để tự gia hạn chứng chỉ hàng ngày trên thiết bị."
+        f"{cfg['display_name']} sử dụng kết nối loopback LocalDevVPN (10.7.0.1) để tự gia hạn chứng chỉ hàng ngày trên thiết bị."
     )
 
     with plist_path.open("wb") as f:
@@ -57,7 +79,7 @@ def patch_info_plist(plist_path: Path) -> None:
     print(f"[patched] {plist_path}")
 
 
-def patch_pbxproj(pbx_path: Path) -> None:
+def patch_pbxproj(pbx_path: Path, cfg: dict) -> None:
     text = pbx_path.read_text(encoding="utf-8")
     if "DORenewManager.m" in text:
         print(f"[skip] pbxproj already patched: {pbx_path}")
@@ -143,7 +165,7 @@ def patch_pbxproj(pbx_path: Path) -> None:
     # 9. Update main Dopamine target Debug & Release buildSettings (both occurrences)
     target_bid = "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.opa334.Dopamine;"
     new_settings = (
-        "\t\t\t\tINFOPLIST_KEY_CFBundleDisplayName = \"Dopamine-S\";\n"
+        f"\t\t\t\tINFOPLIST_KEY_CFBundleDisplayName = \"{cfg['display_name']}\";\n"
         "\t\t\t\tOTHER_LDFLAGS = (\n"
         "\t\t\t\t\t\"$(inherited)\",\n"
         "\t\t\t\t\t\"-framework\",\n"
@@ -154,7 +176,7 @@ def patch_pbxproj(pbx_path: Path) -> None:
         "\t\t\t\t\tUserNotifications,\n"
         "\t\t\t\t\t\"-lresolv\",\n"
         "\t\t\t\t);\n"
-        "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.hongson117.dopamines;"
+        f"\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {cfg['bundle_id']};"
     )
     count = text.count(target_bid)
     if count < 2:
@@ -228,13 +250,25 @@ def patch_app_delegates_and_ui(dopamine_root: Path) -> None:
     )
 
 
+def patch_roothide_makefile(dopamine_root: Path, cfg: dict) -> None:
+    mk = dopamine_root / "Application" / "Makefile"
+    patch_file_once(
+        mk,
+        'plutil -replace CFBundleIdentifier -string "com.opa334.Dopamine-roothide"',
+        f'plutil -replace CFBundleIdentifier -string "{cfg["bundle_id"]}"',
+        cfg["bundle_id"],
+    )
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Apply Dopamine-S integration onto upstream Dopamine 3.0.13")
-    ap.add_argument("--dopamine-dir", required=True, help="Path to upstream opa334/Dopamine checkout")
+    ap = argparse.ArgumentParser(description="Apply Dopamine-S integration onto upstream Dopamine 3.0.13 (rootless or roothide)")
+    ap.add_argument("--dopamine-dir", required=True, help="Path to upstream Dopamine checkout")
     ap.add_argument("--repo-root", required=True, help="Path to Dopamine-S repository root")
     ap.add_argument("--staticlib", required=True, help="Path to built libdopamine_renew.a (aarch64-apple-ios)")
+    ap.add_argument("--variant", choices=["rootless", "roothide"], default="rootless", help="Target Dopamine variant")
     args = ap.parse_args()
 
+    cfg = VARIANT_CONFIG[args.variant]
     dopamine_root = Path(args.dopamine_dir).resolve()
     repo_root = Path(args.repo_root).resolve()
     staticlib = Path(args.staticlib).resolve()
@@ -254,10 +288,12 @@ def main() -> int:
     shutil.copy2(staticlib, deps_dir / "libdopamine_renew.a")
     print(f"[copied] libdopamine_renew.a -> {deps_dir}")
 
-    patch_info_plist(dopamine_root / "Application" / "Dopamine" / "Info.plist")
-    patch_pbxproj(dopamine_root / "Application" / "Dopamine.xcodeproj" / "project.pbxproj")
+    patch_info_plist(dopamine_root / "Application" / "Dopamine" / "Info.plist", cfg)
+    patch_pbxproj(dopamine_root / "Application" / "Dopamine.xcodeproj" / "project.pbxproj", cfg)
     patch_app_delegates_and_ui(dopamine_root)
-    print("[OK] Dopamine-S patch applied cleanly.")
+    if args.variant == "roothide":
+        patch_roothide_makefile(dopamine_root, cfg)
+    print(f"[OK] Dopamine-S ({args.variant}) patch applied cleanly.")
     return 0
 
 

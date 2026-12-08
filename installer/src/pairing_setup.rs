@@ -15,6 +15,7 @@ use idevice::{
 };
 
 pub const BASE_BUNDLE_ID: &str = "com.hongson117.dopamines";
+pub const BASE_ROOTHIDE_BUNDLE_ID: &str = "com.hongson117.dopamines-roothide";
 pub const DIRECTORY: &str = "/Documents/Storage";
 pub const TARGET: &str = "/Documents/Storage/pairing.plist";
 pub const OWNER_IDENTITY_TARGET: &str = "/Documents/Storage/installation-identity.json";
@@ -47,7 +48,10 @@ pub fn tr<'a>(vi: &'a str, en: &'a str) -> &'a str {
 }
 
 pub fn app_id_matches(id: &str) -> bool {
-    matches_prefix(id, BASE_BUNDLE_ID) || matches_prefix(id, "com.opa334.Dopamine")
+    matches_prefix(id, BASE_BUNDLE_ID)
+        || matches_prefix(id, BASE_ROOTHIDE_BUNDLE_ID)
+        || matches_prefix(id, "com.opa334.Dopamine")
+        || matches_prefix(id, "com.opa334.Dopamine-roothide")
 }
 
 fn matches_prefix(id: &str, base: &str) -> bool {

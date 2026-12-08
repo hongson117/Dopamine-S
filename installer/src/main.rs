@@ -504,7 +504,7 @@ fn find_default_ipa() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
-    for candidate in ["Dopamine-S.ipa", "Dopamine.ipa"] {
+    for candidate in ["Dopamine-S.ipa", "Dopamine-S-Roothide.ipa", "Dopamine.ipa"] {
         let p = exe_dir.join(candidate);
         if p.is_file() {
             return p;
@@ -677,6 +677,8 @@ async fn main() {
             "--self-test" => {
                 assert!(app_id_matches("com.hongson117.dopamines"));
                 assert!(app_id_matches("com.hongson117.dopamines.AQ6QUP3REN"));
+                assert!(app_id_matches("com.hongson117.dopamines-roothide"));
+                assert!(app_id_matches("com.hongson117.dopamines-roothide.AQ6QUP3REN"));
                 assert!(!app_id_matches("com.hongson117.fourappletv.AQ6QUP3REN"));
                 assert_eq!(parse_ios_major("16.7.12"), 16);
                 assert_eq!(parse_ios_major("15.0"), 15);

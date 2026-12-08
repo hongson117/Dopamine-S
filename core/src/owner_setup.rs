@@ -7,11 +7,15 @@ use std::time::UNIX_EPOCH;
 use serde_json::{json, Value};
 
 pub const BASE_BUNDLE_ID: &str = "com.hongson117.dopamines";
+pub const BASE_ROOTHIDE_BUNDLE_ID: &str = "com.hongson117.dopamines-roothide";
 
-/// Matches `com.hongson117.dopamines` or `com.hongson117.dopamines.<10-char-TEAMID>`
-/// (and also tolerates upstream `com.opa334.Dopamine.<TEAMID>` if re-signed directly).
+/// Matches `com.hongson117.dopamines` or `com.hongson117.dopamines-roothide` (with optional `.TEAMID` suffix),
+/// and tolerates upstream `com.opa334.Dopamine` / `com.opa334.Dopamine-roothide` if re-signed directly.
 pub fn own_id(bundle_id: &str) -> bool {
-    matches_prefix(bundle_id, BASE_BUNDLE_ID) || matches_prefix(bundle_id, "com.opa334.Dopamine")
+    matches_prefix(bundle_id, BASE_BUNDLE_ID)
+        || matches_prefix(bundle_id, BASE_ROOTHIDE_BUNDLE_ID)
+        || matches_prefix(bundle_id, "com.opa334.Dopamine")
+        || matches_prefix(bundle_id, "com.opa334.Dopamine-roothide")
 }
 
 fn matches_prefix(bundle_id: &str, base: &str) -> bool {
@@ -202,9 +206,13 @@ mod tests {
     fn matches_only_dopamine_s_bundle_ids() {
         assert!(own_id("com.hongson117.dopamines"));
         assert!(own_id("com.hongson117.dopamines.AQ6QUP3REN"));
+        assert!(own_id("com.hongson117.dopamines-roothide"));
+        assert!(own_id("com.hongson117.dopamines-roothide.AQ6QUP3REN"));
         assert!(own_id("com.opa334.Dopamine.A5CFR7SJU8"));
+        assert!(own_id("com.opa334.Dopamine-roothide.A5CFR7SJU8"));
         assert!(!own_id("com.hongson117.fourappletv.AQ6QUP3REN"));
         assert!(!own_id("com.hongson117.dopamines.AQ6QUP3REN.widget"));
+        assert!(!own_id("com.hongson117.dopamines-roothide.AQ6QUP3REN.widget"));
         assert!(!own_id("com.example.other"));
     }
 

@@ -21,6 +21,9 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 
 + (instancetype)sharedManager;
 
+@property (nonatomic, readonly) BOOL isRootHideVariant;
+@property (nonatomic, readonly, copy) NSString *urlScheme;
+@property (nonatomic, readonly, copy) NSString *appDisplayTitle;
 @property (nonatomic, readonly) BOOL isBusy;
 @property (nonatomic, readonly, copy) NSString *progressStage;
 @property (nonatomic, readonly) double progressFraction;
