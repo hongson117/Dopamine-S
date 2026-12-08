@@ -26,7 +26,10 @@
 - **Khởi động lại máy không cần PC kích lại**: Sau khi tắt nguồn mở lại, app `Dopamine-S` và toàn bộ tweak vẫn còn nguyên — chỉ cần mở app trên điện thoại bấm **Jailbreak** vài giây là Sileo lên lại ngay.
 - **Tự gia hạn chứng chỉ 7 ngày độc lập ngay trên máy**: Dùng Apple ID miễn phí (1-slot) mà không cần cắm lại máy tính mỗi tuần. Tích hợp sẵn cơ chế gia hạn nhanh `misagent` (~2 giây, siêu nhẹ RAM cho cả máy 3 GB RAM như iPhone 8 Plus) cùng nhánh dự phòng ký lại đầy đủ streaming.
 - **Bộ cài USB gọn nhẹ cho cả 3 hệ điều hành**: Chỉ cần tải về giải nén và chạy 1 lần đầu tiên trên **Windows**, **macOS (Apple Silicon & Intel)** hoặc **Linux (`x86_64` & `aarch64`)** — tự ghép nối Trust USB, tự bật Wi-Fi Lockdown, tự ký và chép sẵn khóa ký + file ghép nối vào vùng bảo mật riêng của app.
-- **Giữ nguyên 100% lõi jailbreak gốc**: Đóng gói trực tiếp từ mã nguồn `opa334/Dopamine` phiên bản `3.0.13` (commit `5b1d2c1c3b`), giữ nguyên `BaseBin`, `Packages` và đủ 9 exploit frameworks (`ClearSword`, `DarkSword`, `Titan`, `badRecovery`, `dmaFail`, `kfd`, `momentarius`, `multicast_bytecopy`, `weightBufs`). Nếu cài qua **TrollStore**, app tự nhận diện trạng thái vĩnh viễn.
+- **Có đủ 2 phiên bản Rootless & RootHide**:
+  - **`Dopamine-S` (Rootless)** — dựng từ `opa334/Dopamine 3.0.13` (`5b1d2c1c3b`), cài trực tiếp hầu hết tweak rootless trên Sileo.
+  - **`Dopamine-RH` (RootHide)** — dựng từ `roothide/Dopamine-roothide 3.0.13-30` (`9617d75f47`), đi kèm **RootHide Manager** giúp ẩn jailbreak theo từng app (hỗ trợ qua mặt app ngân hàng / game chống jailbreak tốt hơn).
+- **Giữ nguyên 100% lõi jailbreak gốc**: giữ nguyên `BaseBin`, `Packages` và đủ 9 exploit frameworks (`ClearSword`, `DarkSword`, `Titan`, `badRecovery`, `dmaFail`, `kfd`, `momentarius`, `multicast_bytecopy`, `weightBufs`). Nếu cài qua **TrollStore**, app tự nhận diện trạng thái vĩnh viễn.
 
 ---
 
@@ -46,15 +49,26 @@ Theo đúng phạm vi hỗ trợ của `opa334/Dopamine 3.0.13`:
 
 ## Tải về bản phát hành mới nhất
 
-Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s8`)](https://github.com/hongson117/Dopamine-S/releases/latest)**:
+Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s8`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
 
+### Nhánh 1 — `Dopamine-S` (Rootless · `opa334/Dopamine 3.0.13`)
 | Hệ điều hành / Gói | File cần tải | Cách chạy |
 |---|---|---|
 | **Windows (x64)** | `dopamine-s-windows.zip` | Giải nén → chạy `Cai-Dopamine-S.bat` |
 | **macOS (Apple Silicon & Intel)** | `dopamine-s-macos-universal.zip` | Giải nén → chạy `Cai-Dopamine-S.command` |
-| **Linux (x86_64 / aarch64)** | `dopamine-s-linux-x86_64.tar.gz` / `dopamine-s-linux-aarch64.tar.gz` | Giải nén → chạy `./cai-dopamine-s.sh` |
+| **Linux (`x86_64` / `aarch64`)** | `dopamine-s-linux-x86_64.tar.gz` / `dopamine-s-linux-aarch64.tar.gz` | Giải nén → chạy `./cai-dopamine-s.sh` |
 | **IPA / TrollStore** | `Dopamine-S.ipa` / `Dopamine-S.tipa` | Cài bằng TrollStore hoặc công cụ ký riêng |
 
+### Nhánh 2 — `Dopamine-RH` (RootHide · `roothide/Dopamine-roothide 3.0.13-30`)
+| Hệ điều hành / Gói | File cần tải | Cách chạy |
+|---|---|---|
+| **Windows (x64)** | `dopamine-s-roothide-windows.zip` | Giải nén → chạy `Cai-Dopamine-RH.bat` |
+| **macOS (Apple Silicon & Intel)** | `dopamine-s-roothide-macos-universal.zip` | Giải nén → chạy `Cai-Dopamine-RH.command` |
+| **Linux (`x86_64` / `aarch64`)** | `dopamine-s-roothide-linux-x86_64.tar.gz` / `dopamine-s-roothide-linux-aarch64.tar.gz` | Giải nén → chạy `./cai-dopamine-rh.sh` |
+| **IPA / TrollStore** | `Dopamine-S-Roothide.ipa` / `Dopamine-S-Roothide.tipa` | Cài bằng TrollStore hoặc công cụ ký riêng |
+
+> **Lưu ý khi đổi từ Rootless sang RootHide**: Hãy **khởi động lại máy**, mở bản cũ → **Cài đặt** → bật công tắc **Gỡ Jailbreak** → quay ra bấm **Jailbreak** để xóa sạch `/var/jb` trước, sau đó mới xóa app cũ và cài bản RootHide để không còn dấu vết `/var/jb` và không xung đột Sileo.
+>
 > **Lưu ý trên Windows**: Bộ cài cần có **Apple Devices** hoặc **iTunes** (bản cài truyền thống) để nhận thiết bị qua USB. Một số trình diệt virus (Windows Defender) có thể báo nhầm file exploit `kfd` khi giải nén IPA để ký — nếu gặp lỗi `os error 225`, chỉ cần tạm tắt *Real-time protection* trong Windows Security trong lúc cài rồi bật lại ngay sau khi cài xong.
 
 ---
@@ -79,9 +93,10 @@ Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s8`)](https://githu
 2. Mở **`Dopamine-S`** → vào mục **Tự gia hạn (7 ngày)** → đăng nhập lại đúng Apple ID đã dùng ở bước cài USB (mật khẩu lưu trong Keychain độc lập của `Dopamine-S`).
 3. Bật **`LocalDevVPN`** → quay lại **Tự gia hạn (7 ngày)** → bấm **Gia hạn ngay (+7 ngày)**.
 4. *(Khuyên dùng)* Tạo 1 **Tự động hóa hàng ngày** trong ứng dụng **Phím tắt (Shortcuts)** của iOS (chọn khung giờ mỗi ngày, ví dụ 08:00 sáng) với 3 bước:
-   - Mở URL: `localdevvpn://enable?scheme=dopamine-s`
-   - Đợi: `3 giây`
-   - Mở URL: `dopamine-s://refresh`
+   - **Với bản Rootless (`Dopamine-S`)**:
+     - Mở URL: `localdevvpn://enable?scheme=dopamine-s` → Đợi `3 giây` → Mở URL: `dopamine-s://refresh`
+   - **Với bản RootHide (`Dopamine-RH`)**:
+     - Mở URL: `localdevvpn://enable?scheme=dopamine-s-rh` → Đợi `3 giây` → Mở URL: `dopamine-s-rh://refresh`
 
 App sẽ tự gia hạn 7 ngày mỗi ngày mà không cần chạm vào máy tính nữa.
 
@@ -89,6 +104,6 @@ App sẽ tự gia hạn 7 ngày mỗi ngày mà không cần chạm vào máy t�
 
 ## Ghi công & Giấy phép
 
-- Lõi jailbreak: **[opa334/Dopamine](https://github.com/opa334/Dopamine)** (`3.0.13`, commit `5b1d2c1c3b`).
+- Lõi jailbreak: **[opa334/Dopamine](https://github.com/opa334/Dopamine)** (`3.0.13`, commit `5b1d2c1c3b`) và **[roothide/Dopamine-roothide](https://github.com/roothide/Dopamine-roothide)** (`3.0.13-30`, commit `9617d75f47`).
 - Lõi ký & giao tiếp thiết bị: dựa trên hệ sinh thái mã nguồn mở Rust (`idevice`, `isideload`, `apple-codesign-quick`).
 - Phát hành mã nguồn mở theo giấy phép của dự án gốc và MIT cho phần lõi tự gia hạn / bộ cài bổ sung.
