@@ -59,6 +59,9 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 - (void)saveAppleID:(NSString *)appleID password:(NSString *)password;
 - (void)clearSavedCredentials;
 
+/// Import & validate a pairing.plist / .mobiledevicepairing file picked via Files app.
+- (BOOL)importPairingFileFromURL:(NSURL *)url errorMessage:(NSString * _Nullable * _Nullable)outError;
+
 /// Probe 10.7.0.1 device over Classic Lockdown (iOS 15-16) or RemotePairing (iOS 17-26).
 - (void)probeDeviceWithCompletion:(void (^)(BOOL ok, NSString *message))completion;
 

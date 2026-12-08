@@ -236,7 +236,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 }
 
 - (NSString *)appDisplayTitle {
-    return ds_is_roothide_bundle() ? @"Dopamine-RH (RootHide)" : @"Dopamine-S";
+    return ds_is_roothide_bundle() ? @"Dopamine-RH" : @"Dopamine-S";
 }
 
 #pragma mark - Private Storage (Excluded From Backup + USB Staging Ingestion)
@@ -541,12 +541,63 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 }
 
 - (NSString *)pairingModeLabel {
-    if (!self.hasPairingFile) return @"Chưa có file ghép nối (cần cài 1 lần qua USB)";
+    if (!self.hasPairingFile) return @"Chưa có file ghép nối (nhập từ Tệp hoặc chạy --pair-only)";
     NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:[self pairingFilePath]];
     if (plist[@"HostCertificate"] && plist[@"DeviceCertificate"]) {
         return @"Classic Lockdown (iOS 15–16 · 10.7.0.1:62078)";
     }
     return @"RemotePairing TLS-PSK (iOS 17–26 · 10.7.0.1)";
+}
+
+- (BOOL)importPairingFileFromURL:(NSURL *)url errorMessage:(NSString * _Nullable * _Nullable)outError {
+    if (!url) {
+        if (outError) *outError = @"Chưa chọn file ghép nối.";
+        return NO;
+    }
+    BOOL accessed = [url startAccessingSecurityScopedResource];
+    NSError *readErr = nil;
+    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:&readErr];
+    if (accessed) {
+        [url stopAccessingSecurityScopedResource];
+    }
+    if (!data || data.length == 0) {
+        if (outError) *outError = readErr.localizedDescription ?: @"Không đọc được nội dung file ghép nối.";
+        return NO;
+    }
+
+    NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"ds-import-%@.plist", NSUUID.UUID.UUIDString]];
+    if (![data writeToFile:tmpPath atomically:YES]) {
+        if (outError) *outError = @"Không ghi được file tạm để kiểm tra ghép nối.";
+        return NO;
+    }
+
+    NSDictionary *valRes = [self invokeCoreOp:@"validate_pairing"
+                                      payload:@{@"pairing_path": tmpPath}
+                                  interactive:NO];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![valRes[@"ok"] boolValue]) {
+        [fm removeItemAtPath:tmpPath error:nil];
+        NSString *errMsg = [valRes[@"error"] isKindOfClass:[NSString class]] ? valRes[@"error"] : @"File ghép nối không hợp lệ.";
+        if (outError) *outError = errMsg;
+        return NO;
+    }
+
+    NSString *dst = [self pairingFilePath];
+    [fm removeItemAtPath:dst error:nil];
+    NSError *moveErr = nil;
+    BOOL moved = [fm moveItemAtPath:tmpPath toPath:dst error:&moveErr];
+    if (!moved) {
+        [fm removeItemAtPath:tmpPath error:nil];
+        if (outError) *outError = moveErr.localizedDescription ?: @"Không lưu được file ghép nối vào vùng bảo mật riêng.";
+        return NO;
+    }
+    NSURL *dstURL = [NSURL fileURLWithPath:dst];
+    [dstURL setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+
+    NSString *mode = [valRes[@"mode"] isKindOfClass:[NSString class]] ? valRes[@"mode"] : @"Lockdown/RemotePairing";
+    [self appendLog:[NSString stringWithFormat:@"Đã nhập file ghép nối trực tiếp trên máy (%@).", mode]];
+    [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+    return YES;
 }
 
 #pragma mark - Loopback VPN (LocalDevVPN / StosVPN)
@@ -720,13 +771,22 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
         NSDictionary *res = [self invokeCoreOp:@"self_renew" payload:req interactive:interactive];
         BOOL ok = [res[@"ok"] boolValue];
         BOOL fast = [res[@"fast_refresh"] boolValue];
+        BOOL migrated = [res[@"migrated"] boolValue];
+        BOOL transferred = [res[@"transferred_setup"] boolValue];
+        NSString *newBundleID = [res[@"bundle_id"] isKindOfClass:[NSString class]] ? res[@"bundle_id"] : @"";
         int64_t expUnix = [res[@"expires_unix"] longLongValue];
         NSString *msg = nil;
 
         if (ok) {
-            msg = fast
-                ? @"Gia hạn nhanh 7 ngày thành công (misagent — không cần khởi động lại app)."
-                : @"Đã ký lại đầy đủ và cài đè Dopamine-S (7 ngày) thành công!";
+            if (migrated) {
+                msg = transferred
+                    ? [NSString stringWithFormat:@"Đã chuyển sang bản %@ ký bằng Apple ID miễn phí (%@) và tự chép sẵn file ghép nối + khóa ký!\n\nHãy mở icon %@ mới trên Màn hình chính để tự gia hạn 7 ngày hàng ngày (có thể xóa bản chứng chỉ cũ).", self.appDisplayTitle, newBundleID, self.appDisplayTitle]
+                    : [NSString stringWithFormat:@"Đã cài xong bản %@ ký bằng Apple ID miễn phí (%@)! Hãy mở icon %@ mới trên Màn hình chính và nhập file ghép nối để tự gia hạn 7 ngày hàng ngày.", self.appDisplayTitle, newBundleID, self.appDisplayTitle];
+            } else {
+                msg = fast
+                    ? @"Gia hạn nhanh 7 ngày thành công (misagent — không cần khởi động lại app)."
+                    : [NSString stringWithFormat:@"Đã ký lại đầy đủ và cài đè %@ (7 ngày) thành công!", self.appDisplayTitle];
+            }
         } else {
             msg = [res[@"error"] isKindOfClass:[NSString class]] ? res[@"error"] : @"Gia hạn thất bại.";
         }

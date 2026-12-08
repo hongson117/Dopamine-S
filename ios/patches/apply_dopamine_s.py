@@ -174,6 +174,8 @@ def patch_pbxproj(pbx_path: Path, cfg: dict) -> None:
         "\t\t\t\t\tBackgroundTasks,\n"
         "\t\t\t\t\t\"-framework\",\n"
         "\t\t\t\t\tUserNotifications,\n"
+        "\t\t\t\t\t\"-framework\",\n"
+        "\t\t\t\t\tUniformTypeIdentifiers,\n"
         "\t\t\t\t\t\"-lresolv\",\n"
         "\t\t\t\t);\n"
         f"\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {cfg['bundle_id']};"

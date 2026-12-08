@@ -107,6 +107,9 @@ pub extern "C" fn ds_call(
     if op_name == "profile_status" {
         return into_c_json(ops::profile_status_sync(&req));
     }
+    if op_name == "validate_pairing" {
+        return into_c_json(ops::validate_pairing_sync(&req));
+    }
 
     let ui = Ui::new(event_cb, prompt_cb, ctx);
     let handle = match std::thread::Builder::new()

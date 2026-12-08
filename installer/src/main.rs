@@ -524,7 +524,19 @@ async fn find_installed_dopamine_s(provider: &impl IdeviceProvider) -> Result<St
         .get_apps(Some("User"), None)
         .await
         .map_err(|e| e.to_string())?;
-    let mut ids: Vec<String> = apps.keys().filter(|id| app_id_matches(id)).cloned().collect();
+    let mut ids: Vec<String> = apps
+        .iter()
+        .filter(|(id, val)| {
+            if app_id_matches(id) {
+                return true;
+            }
+            val.as_dictionary()
+                .and_then(|d| d.get("CFBundleExecutable"))
+                .and_then(|v| v.as_string())
+                .is_some_and(|exec| exec == "Dopamine")
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
     ids.sort();
     if ids.is_empty() {
         return Err(tr(

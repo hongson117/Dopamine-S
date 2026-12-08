@@ -28,21 +28,24 @@ impl Drop for TempFileGuard {
     }
 }
 
-pub fn installed_team_from_app(app_dir: &Path) -> Result<String, String> {
+pub fn installed_team_from_app_optional(app_dir: &Path) -> Option<String> {
     let profile_path = app_dir.join("embedded.mobileprovision");
-    let bytes = std::fs::read(&profile_path).map_err(|_| {
-        "Không đọc được embedded.mobileprovision của Dopamine-S đang chạy.".to_string()
-    })?;
+    let bytes = std::fs::read(&profile_path).ok()?;
     if bytes.len() > 2 * 1024 * 1024 {
-        return Err("Provisioning profile vượt giới hạn kích thước.".into());
+        return None;
     }
-    let profile = apple_codesign_quick::ProvisioningProfile::parse(&bytes)
-        .map_err(|_| "Không phân tích được Team ID từ embedded.mobileprovision.")?;
+    let profile = apple_codesign_quick::ProvisioningProfile::parse(&bytes).ok()?;
     let id = profile.team_id();
     if id.len() != 10 || !id.bytes().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("Team ID của bản đang cài không hợp lệ.".into());
+        return None;
     }
-    Ok(id.to_string())
+    Some(id.to_string())
+}
+
+pub fn installed_team_from_app(app_dir: &Path) -> Result<String, String> {
+    installed_team_from_app_optional(app_dir).ok_or_else(|| {
+        "Không đọc được Team ID từ embedded.mobileprovision của Dopamine-S đang chạy.".to_string()
+    })
 }
 
 pub fn select_team(
@@ -59,6 +62,56 @@ pub fn select_team(
                 "Apple ID {account} không thuộc Team {expected} đang ký Dopamine-S. Hãy đăng nhập đúng Apple ID đã dùng để cài bản ban đầu."
             )
         })
+}
+
+/// Selects the matching team if the signed-in Apple ID owns the current installation's team
+/// (`migrating = false`), OR automatically switches to the signed-in Apple ID's own team
+/// (`migrating = true`) when transitioning from an Enterprise / ESign / KSign / `.p12` /
+/// different Apple ID installation to free 7-day self-renewal.
+pub fn select_team_or_migrate(
+    teams: &[DeveloperTeam],
+    expected: Option<&str>,
+    account: &str,
+) -> Result<(DeveloperTeam, bool), String> {
+    if let Some(exp) = expected.filter(|s| !s.is_empty()) {
+        if let Some(matched) = teams.iter().find(|t| t.team_id.eq_ignore_ascii_case(exp)) {
+            return Ok((matched.clone(), false));
+        }
+    }
+    let first = teams.first().cloned().ok_or_else(|| {
+        format!("Apple ID {account} không có Developer Team nào để ký ứng dụng.")
+    })?;
+    Ok((first, true))
+}
+
+/// Returns true for Dopamine-S / Dopamine-RH bundles even if initially re-signed under a custom
+/// Bundle ID by ESign / KSign / Scarlet / Enterprise tools.
+pub fn is_dopamine_bundle(bundle_path: &Path) -> bool {
+    let info = crate::owner_setup::inspect_bundle_profile(bundle_path);
+    let bundle_id = info["bundle_id"].as_str().unwrap_or("");
+    if crate::owner_setup::own_id(bundle_id) {
+        return true;
+    }
+    let info_dict = plist::Value::from_file(bundle_path.join("Info.plist"))
+        .ok()
+        .and_then(|v| v.into_dictionary());
+    let exec = info_dict
+        .as_ref()
+        .and_then(|d| d.get("CFBundleExecutable"))
+        .and_then(|v| v.as_string())
+        .unwrap_or("");
+    exec == "Dopamine"
+        && (bundle_path.join("Dopamine.roothide").exists()
+            || bundle_path.join("Frameworks/ClearSword.framework").exists()
+            || bundle_path.join("basebin.tar").exists())
+}
+
+pub fn default_base_bundle_id_for_app(bundle_path: &Path) -> &'static str {
+    if bundle_path.join("Dopamine.roothide").exists() {
+        crate::owner_setup::BASE_ROOTHIDE_BUNDLE_ID
+    } else {
+        crate::owner_setup::BASE_BUNDLE_ID
+    }
 }
 
 fn is_precompressed(path: &Path) -> bool {
@@ -91,14 +144,26 @@ pub fn pack_running_bundle_streaming(
     bundle_path: &Path,
     output_path: &Path,
 ) -> Result<Value, String> {
+    pack_running_bundle_streaming_with_bundle_id(bundle_path, output_path, None)
+}
+
+/// Streams the running `.app` into `output_path`, optionally rewriting the root `Info.plist`
+/// `CFBundleIdentifier` to `override_bundle_id` (used when migrating from Enterprise / ESign /
+/// another Apple ID to a clean 1-slot free Apple ID installation) and ensuring `UIFileSharingEnabled`
+/// stays true so `HouseArrest` can transfer `pairing.plist` and the signing key to the new copy.
+pub fn pack_running_bundle_streaming_with_bundle_id(
+    bundle_path: &Path,
+    output_path: &Path,
+    override_bundle_id: Option<&str>,
+) -> Result<Value, String> {
     if !bundle_path.is_dir() || !bundle_path.join("Info.plist").is_file() {
         return Err("Không tìm thấy bundle Dopamine-S đang chạy.".into());
     }
     let info = crate::owner_setup::inspect_bundle_profile(bundle_path);
     let bundle_id = info["bundle_id"].as_str().unwrap_or("");
-    if !crate::owner_setup::own_id(bundle_id) {
+    if !is_dopamine_bundle(bundle_path) {
         return Err(format!(
-            "Bundle '{bundle_id}' không thuộc dòng ứng dụng Dopamine-S."
+            "Bundle '{bundle_id}' không thuộc dòng ứng dụng Dopamine-S / Dopamine-RH."
         ));
     }
 
@@ -116,6 +181,7 @@ pub fn pack_running_bundle_streaming(
         std::fs::File::create(output_path).map_err(|e| format!("Không tạo được IPA tạm: {e}"))?;
     let mut zip = zip::ZipWriter::new(out_file);
     let root_prefix = format!("Payload/{app_dir_name}");
+    let root_info_zip_path = format!("{root_prefix}/Info.plist");
     let mut buf = vec![0u8; 64 * 1024];
 
     let mut stack: Vec<(PathBuf, String)> = vec![(bundle_path.to_path_buf(), root_prefix)];
@@ -153,6 +219,30 @@ pub fn pack_running_bundle_streaming(
             } else if md.is_dir() {
                 stack.push((path, entry_zip_path));
             } else if md.is_file() {
+                if let Some(new_base_id) = override_bundle_id {
+                    if entry_zip_path == root_info_zip_path {
+                        let mut dict = plist::Value::from_file(&path)
+                            .map_err(|e| format!("Không đọc được Info.plist: {e}"))?
+                            .into_dictionary()
+                            .ok_or_else(|| "Info.plist không phải dictionary.".to_string())?;
+                        dict.insert(
+                            "CFBundleIdentifier".into(),
+                            plist::Value::String(new_base_id.to_string()),
+                        );
+                        dict.insert("UIFileSharingEnabled".into(), plist::Value::Boolean(true));
+                        let mut xml_bytes = Vec::new();
+                        plist::to_writer_xml(&mut xml_bytes, &plist::Value::Dictionary(dict))
+                            .map_err(|e| format!("Không ghi được Info.plist mới: {e}"))?;
+                        let opts = zip::write::SimpleFileOptions::default()
+                            .compression_method(zip::CompressionMethod::Deflated)
+                            .unix_permissions(unix_mode_bits(&md));
+                        zip.start_file(entry_zip_path, opts)
+                            .map_err(|e| e.to_string())?;
+                        std::io::Write::write_all(&mut zip, &xml_bytes)
+                            .map_err(|e| e.to_string())?;
+                        continue;
+                    }
+                }
                 let method = if is_precompressed(&path) {
                     zip::CompressionMethod::Stored
                 } else {
@@ -182,7 +272,7 @@ pub fn pack_running_bundle_streaming(
     Ok(json!({
         "ok": true,
         "ipa_path": output_path.to_string_lossy(),
-        "bundle_id": bundle_id,
+        "bundle_id": override_bundle_id.unwrap_or(bundle_id),
         "name": info["name"],
         "version": info["version"],
     }))
@@ -211,6 +301,19 @@ mod tests {
             "AQ6QUP3REN"
         );
         assert!(select_team(&[team("OTHER12345")], "AQ6QUP3REN", "a@b.com").is_err());
+
+        // Cross-profile migration: same team -> migrating=false; different team or no profile -> migrating=true.
+        let (t1, mig1) = select_team_or_migrate(&teams, Some("AQ6QUP3REN"), "owner@example.com").unwrap();
+        assert_eq!(t1.team_id, "AQ6QUP3REN");
+        assert!(!mig1);
+
+        let (t2, mig2) = select_team_or_migrate(&[team("FREE123456")], Some("ENT9999999"), "free@example.com").unwrap();
+        assert_eq!(t2.team_id, "FREE123456");
+        assert!(mig2);
+
+        let (t3, mig3) = select_team_or_migrate(&[team("FREE123456")], None, "free@example.com").unwrap();
+        assert_eq!(t3.team_id, "FREE123456");
+        assert!(mig3);
     }
 
     #[test]

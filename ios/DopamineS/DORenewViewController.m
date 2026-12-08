@@ -1,7 +1,8 @@
 #import "DORenewViewController.h"
 #import "DORenewManager.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface DORenewViewController ()
+@interface DORenewViewController () <UIDocumentPickerDelegate>
 @property (nonatomic, strong) UIScrollView *scrollView;
 @property (nonatomic, strong) UIStackView *stackView;
 
@@ -231,10 +232,14 @@
     UIButton *probeBtn = [self makeButtonWithTitle:@"Kiểm tra kết nối 10.7.0.1"
                                              color:[UIColor colorWithWhite:1.0 alpha:0.13]
                                             action:@selector(didTapProbe)];
+    UIButton *importPairBtn = [self makeButtonWithTitle:@"Nhập file ghép nối (pairing.plist)"
+                                                  color:[UIColor colorWithWhite:1.0 alpha:0.10]
+                                                 action:@selector(didTapImportPairing)];
     [vpnInner addArrangedSubview:self.vpnStatusLabel];
     [vpnInner addArrangedSubview:self.pairingStatusLabel];
     [vpnInner addArrangedSubview:self.vpnButton];
     [vpnInner addArrangedSubview:probeBtn];
+    [vpnInner addArrangedSubview:importPairBtn];
     [self.stackView addArrangedSubview:vpnCard];
 
     // 4. Daily Automation & Apple ID Card
@@ -377,6 +382,25 @@
         [self showAlertTitle:ok ? @"Kết nối thành công" : @"Chưa kết nối được" message:message];
         [self refreshUI];
     }];
+}
+
+- (void)didTapImportPairing {
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+        initForOpeningContentTypes:@[UTTypeItem]
+                              asCopy:NO];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url = urls.firstObject;
+    if (!url) return;
+    NSString *errMsg = nil;
+    BOOL ok = [[DORenewManager sharedManager] importPairingFileFromURL:url errorMessage:&errMsg];
+    [self refreshUI];
+    [self showAlertTitle:ok ? @"Đã nhập file ghép nối" : @"File ghép nối không hợp lệ"
+                 message:ok ? @"Đã lưu file ghép nối vào vùng bảo mật riêng. Bây giờ bạn có thể bật LocalDevVPN và bấm Gia hạn ngay (+7 ngày)." : (errMsg ?: @"Không đọc được file ghép nối.")];
 }
 
 - (void)didTapRenewNow {

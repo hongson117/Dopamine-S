@@ -11,8 +11,9 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::Duration;
 
-use idevice::afc::AfcClient;
+use idevice::afc::{opcode::AfcFopenMode, AfcClient};
 use idevice::heartbeat::HeartbeatClient;
+use idevice::house_arrest::HouseArrestClient;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
 use idevice::misagent::MisagentClient;
@@ -640,6 +641,127 @@ pub async fn connect_installation_proxy_classic(
         client,
         format!("{route} -> installation_proxy port={port} ssl={ssl}"),
     ))
+}
+
+/// Validates either a Classic Lockdown `pairing.plist` (iOS 15–16) or RemotePairing `RPPairing`
+/// (iOS 17–26) file before importing it into private storage.
+pub fn validate_pairing_file_path(path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Không đọc được file ghép nối: {e}"))?;
+    if bytes.is_empty() || bytes.len() > 128 * 1024 {
+        return Err("Kích thước file ghép nối không hợp lệ (rỗng hoặc > 128 KB).".into());
+    }
+    let val = plist::from_bytes::<plist::Value>(&bytes)
+        .map_err(|e| format!("File không phải định dạng plist hợp lệ: {e}"))?;
+    let dict = val
+        .as_dictionary()
+        .ok_or_else(|| "Nội dung file ghép nối không phải plist dictionary.".to_string())?;
+    if dict.contains_key("HostCertificate") && dict.contains_key("DeviceCertificate") {
+        PairingFile::from_bytes(&bytes)
+            .map_err(|e| format!("File Classic Lockdown pairing.plist bị lỗi: {e}"))?;
+        return Ok("Classic Lockdown (iOS 15–16 · 10.7.0.1:62078)".into());
+    }
+    if dict.contains_key("remoteUnlockHostKey")
+        || dict.contains_key("peer_id")
+        || dict.contains_key("local_id")
+        || dict.contains_key("udid")
+        || dict.contains_key("identifier")
+    {
+        return Ok("RemotePairing TLS-PSK (iOS 17–26 · 10.7.0.1)".into());
+    }
+    Err("File plist này không chứa chứng chỉ ghép nối Lockdown hay RemotePairing.".into())
+}
+
+async fn write_afc_file(afc: &mut AfcClient, remote_path: &str, data: &[u8]) -> Result<(), String> {
+    let mut handle = afc
+        .open(remote_path.to_string(), AfcFopenMode::WrOnly)
+        .await
+        .map_err(|e| format!("HouseArrest AFC open({remote_path}): {}", fmt_idevice_err(&e)))?;
+    let write_res = handle.write_entire(data).await;
+    let close_res = handle.close().await;
+    write_res.map_err(|e| format!("HouseArrest AFC write({remote_path}): {}", fmt_idevice_err(&e)))?;
+    close_res.map_err(|e| format!("HouseArrest AFC close({remote_path}): {}", fmt_idevice_err(&e)))?;
+    Ok(())
+}
+
+fn sha256_hex_str(input: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
+    let mut out = String::with_capacity(64);
+    for b in digest.as_ref() {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// Transfers `pairing.plist`, `installation-identity.json`, and the local RSA signing key into a
+/// newly installed Free-Apple-ID copy of Dopamine-S / Dopamine-RH over `LocalDevVPN` (`10.7.0.1`)
+/// via `HouseArrest` (`vend_documents`) so the user never needs a PC after cross-profile migration.
+#[allow(clippy::too_many_arguments)]
+pub async fn transfer_migration_setup_files(
+    host: &str,
+    pairing_path: &str,
+    storage_dir: &Path,
+    target_bundle_id: &str,
+    team_id: &str,
+    apple_id: &str,
+    udid: &str,
+    ios_version: &str,
+) -> Result<(), String> {
+    let pairing_bytes =
+        std::fs::read(pairing_path).map_err(|e| format!("Không đọc được pairing.plist gốc: {e}"))?;
+    let email_hash = sha256_hex_str(apple_id);
+    let key_bytes = std::fs::read(storage_dir.join(&email_hash).join("key")).ok();
+
+    let (mut afc, _keep_adapter) = if is_rp_pairing(pairing_path) {
+        let (mut adapter, mut hs) = connect_rsd(host, pairing_path).await?;
+        let ha = HouseArrestClient::connect_rsd(&mut adapter, &mut hs)
+            .await
+            .map_err(|e| format!("HouseArrest (RSD): {}", fmt_idevice_err(&e)))?;
+        let afc = ha
+            .vend_documents(target_bundle_id)
+            .await
+            .map_err(|e| format!("HouseArrest vend_documents({target_bundle_id}): {}", fmt_idevice_err(&e)))?;
+        (afc, Some(adapter))
+    } else {
+        let p = provider(host, pairing_path)?;
+        let (ha, _port, _ssl) = connect_classic_service::<HouseArrestClient>(&p, "house_arrest").await?;
+        let afc = ha
+            .vend_documents(target_bundle_id)
+            .await
+            .map_err(|e| format!("HouseArrest vend_documents({target_bundle_id}): {}", fmt_idevice_err(&e)))?;
+        (afc, None)
+    };
+
+    let _ = afc.mk_dir("/Documents/Storage").await;
+    write_afc_file(&mut afc, "/Documents/Storage/pairing.plist", &pairing_bytes).await?;
+
+    let mode_label = if is_rp_pairing(pairing_path) {
+        "RemotePairing TLS-PSK (iOS 17–26)"
+    } else {
+        "Classic Lockdown (iOS 15–16)"
+    };
+    let id_json = serde_json::json!({
+        "bundle_id": target_bundle_id,
+        "team_id": team_id,
+        "apple_id": apple_id,
+        "udid": udid,
+        "ios_version": ios_version,
+        "pairing_mode": mode_label,
+    })
+    .to_string();
+    write_afc_file(
+        &mut afc,
+        "/Documents/Storage/installation-identity.json",
+        id_json.as_bytes(),
+    )
+    .await?;
+
+    if let Some(kb) = key_bytes {
+        let key_dir = format!("/Documents/Storage/{email_hash}");
+        let _ = afc.mk_dir(&key_dir).await;
+        write_afc_file(&mut afc, &format!("{key_dir}/key"), &kb).await?;
+    }
+
+    Ok(())
 }
 
 pub async fn verify_installed_bundle(

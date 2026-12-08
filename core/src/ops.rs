@@ -28,7 +28,8 @@ use crate::owner_setup::{
     inspect_bundle_profile, own_id, parse_mobileprovision_bytes, strip_team_suffix, ParsedProfile,
 };
 use crate::self_refresh::{
-    installed_team_from_app, pack_running_bundle_streaming, select_team, TempFileGuard,
+    default_base_bundle_id_for_app, installed_team_from_app_optional,
+    pack_running_bundle_streaming_with_bundle_id, select_team_or_migrate, TempFileGuard,
 };
 
 const MACHINE_NAME: &str = "Dopamine-S";
@@ -85,6 +86,17 @@ pub fn profile_status_sync(req: &Value) -> Value {
     match profile_status_op(req) {
         Ok(v) => v,
         Err(e) => e.to_json(),
+    }
+}
+
+pub fn validate_pairing_sync(req: &Value) -> Value {
+    let path = s(req, "pairing_path").trim();
+    if path.is_empty() {
+        return OpError::pairing_invalid("Chưa chọn file ghép nối.").to_json();
+    }
+    match crate::host_device::validate_pairing_file_path(path) {
+        Ok(mode) => json!({ "ok": true, "mode": mode }),
+        Err(e) => OpError::pairing_invalid(e).to_json(),
     }
 }
 
@@ -653,7 +665,9 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         ));
     }
 
-    let expected_team = installed_team_from_app(&app_dir).map_err(OpError::invalid_package)?;
+    let running_info = inspect_bundle_profile(&app_dir);
+    let running_bundle_id = running_info["bundle_id"].as_str().unwrap_or("").to_string();
+    let expected_team = installed_team_from_app_optional(&app_dir);
 
     ui.progress("Đang kết nối thiết bị qua VPN 10.7.0.1…", Some(0.05));
     let dev_info = op_ctx
@@ -665,6 +679,7 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         .await?;
     let udid = dev_info["udid"].as_str().unwrap_or("").to_string();
     let device_name = dev_info["name"].as_str().unwrap_or("iPhone").to_string();
+    let ios_ver = dev_info["ios"].as_str().unwrap_or("").to_string();
     if udid.is_empty() {
         return Err(OpError::pairing_invalid(
             "Không lấy được UDID thiết bị qua VPN 10.7.0.1.",
@@ -680,7 +695,9 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         .list_teams()
         .await
         .map_err(|e| OpError::classify(explain("Không lấy được danh sách Team", &e)))?;
-    let team = select_team(&teams, &expected_team, &email).map_err(OpError::needs_user_action)?;
+    let (team, migrating_team) =
+        select_team_or_migrate(&teams, expected_team.as_deref(), &email)
+            .map_err(OpError::needs_user_action)?;
 
     let mut sideloader = SideloaderBuilder::new(dev, email.clone())
         .storage(Box::new(fs_storage(req)))
@@ -688,7 +705,11 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         .max_certs_behavior(revoke_behavior(interactive, ui))
         .build();
     sideloader.set_device_type(Some(DeveloperDeviceType::Ios));
-    sideloader.set_preserve_bundle_id(true);
+    // When keeping the same Team ID, preserve exact installed Bundle ID for in-place Upgrade;
+    // when migrating from Enterprise / ESign / KSign / .p12 / another Apple ID, let isideload
+    // append the new Free Apple ID's `.TEAM_ID` suffix so iOS installs it cleanly alongside
+    // without triggering MismatchedApplicationIdentifierEntitlement.
+    sideloader.set_preserve_bundle_id(!migrating_team);
 
     op_ctx.check_safe_point(Duration::from_secs(3))?;
     ui.progress("Đang xác nhận thiết bị trên Apple Portal…", Some(0.20));
@@ -703,7 +724,7 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         .await?;
 
     // Keep ONE Classic Lockdown heartbeat (`com.apple.mobile.heartbeat`) alive for the entire
-    // renewal on iOS 15–16 over LocalDevVPN so `lockdownd` never drops `misagent`/`afc`/`installation_proxy`.
+    // renewal on iOS 15–16 over LocalDevVPN so `lockdownd` never drops `misagent`/`afc`/`installation_proxy`/`house_arrest`.
     let _heartbeat_guard = if !crate::host_device::is_rp_pairing(&pairing_path) {
         let guard = op_ctx
             .run_bounded(async {
@@ -720,9 +741,17 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         None
     };
 
-    // Fast 2-second misagent profile refresh first (minimal RAM/time on 3 GB iPhone 8 Plus).
+    // Fast 2-second misagent profile refresh first when staying on the same Team ID.
     let mut fast_fallback_reason: Option<String> = None;
-    if !force_full {
+    if migrating_team {
+        let old_label = expected_team.as_deref().unwrap_or("(không có / Enterprise)");
+        let reason = format!(
+            "Chuyển từ chứng chỉ/Team cũ ({old_label}) sang Apple ID miễn phí (Team {}) — tự ký bản 1-slot riêng và chuyển giao file ghép nối + khóa ký.",
+            team.team_id
+        );
+        ui.diagnostic(&reason);
+        fast_fallback_reason = Some(reason);
+    } else if !force_full {
         let storage_ref = fs_storage(req);
         match op_ctx
             .run_bounded(Box::pin(try_fast_misagent_refresh(
@@ -748,11 +777,18 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         }
     }
 
-    // Full streaming re-sign + upgrade fallback.
+    // Full streaming re-sign + upgrade (same bundle/team) or side-by-side install (team migration).
     let fallback_note = fast_fallback_reason.clone();
     let full_res: Result<Value, OpError> = async {
         op_ctx.check_safe_point(Duration::from_secs(8))?;
-        ui.progress("Đang đóng gói stream Dopamine-S…", Some(0.32));
+        ui.progress(
+            if migrating_team {
+                "Đang đóng gói chuyển sang Apple ID miễn phí…"
+            } else {
+                "Đang đóng gói stream Dopamine-S…"
+            },
+            Some(0.32),
+        );
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -761,7 +797,13 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         let tmp_extracted = std::env::temp_dir().join(format!("dopamine-s-renew-{nonce}.ipa_extracted"));
         let _tmp_guard = TempFileGuard(tmp_ipa.clone());
         let _extracted_guard = TempFileGuard(tmp_extracted);
-        pack_running_bundle_streaming(&app_dir, &tmp_ipa).map_err(OpError::invalid_package)?;
+        let override_base_id = if migrating_team {
+            Some(default_base_bundle_id_for_app(&app_dir))
+        } else {
+            None
+        };
+        pack_running_bundle_streaming_with_bundle_id(&app_dir, &tmp_ipa, override_base_id)
+            .map_err(OpError::invalid_package)?;
 
         ui.progress("Đang ký lại Dopamine-S & 9 exploit frameworks…", Some(0.42));
         let progress_cb = move |f: f32| async move {
@@ -788,14 +830,40 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
 
         let signed_info = inspect_bundle_profile(&signed_dir);
         let signed_bundle_id = signed_info["bundle_id"].as_str().unwrap_or("").to_string();
+        let do_upgrade = !migrating_team
+            && !signed_bundle_id.is_empty()
+            && signed_bundle_id.eq_ignore_ascii_case(&running_bundle_id);
 
-        ui.progress("Đang cài đè Dopamine-S qua VPN 10.7.0.1…", Some(0.68));
+        ui.progress(
+            if do_upgrade {
+                "Đang cài đè Dopamine-S qua VPN 10.7.0.1…"
+            } else {
+                "Đang cài bản Apple ID miễn phí qua VPN 10.7.0.1…"
+            },
+            Some(0.68),
+        );
         let upload_cb = move |pct: u64| {
             ui.progress(
-                "Đang cài đè Dopamine-S qua VPN 10.7.0.1…",
-                Some(0.68 + 0.30 * (pct as f64 / 100.0)),
+                if do_upgrade {
+                    "Đang cài đè Dopamine-S qua VPN 10.7.0.1…"
+                } else {
+                    "Đang cài bản Apple ID miễn phí qua VPN 10.7.0.1…"
+                },
+                Some(0.68 + 0.28 * (pct as f64 / 100.0)),
             );
         };
+
+        fn map_install_err(prefix: &str, e: &Report) -> OpError {
+            let mut msg = explain(prefix, e);
+            let lower = msg.to_lowercase();
+            if lower.contains("maximum number of apps")
+                || lower.contains("3 active")
+                || lower.contains("maximumnumberofapps")
+            {
+                msg.push_str(" (Thiết bị đã đủ giới hạn 3 ứng dụng ký miễn phí — hãy tạm gỡ 1 app sideload khác rồi thử lại.)");
+            }
+            OpError::install_failed(msg)
+        }
 
         if crate::host_device::is_rp_pairing(&pairing_path) {
             let (mut adapter, mut hs) = op_ctx
@@ -811,11 +879,11 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
                         &mut adapter,
                         &mut hs,
                         &signed_dir,
-                        true,
+                        do_upgrade,
                         upload_cb,
                     ))
                     .await
-                    .map_err(|e| OpError::install_failed(explain("Cài đè qua RemotePairing lỗi", &e)))
+                    .map_err(|e| map_install_err("Cài đặt qua RemotePairing lỗi", &e))
                 })
                 .await?;
         } else {
@@ -838,7 +906,7 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
                         &upload_cb,
                     ))
                     .await
-                    .map_err(|e| OpError::install_failed(explain("Gửi gói AFC qua Lockdown lỗi", &e)))
+                    .map_err(|e| map_install_err("Gửi gói AFC qua Lockdown lỗi", &e))
                 })
                 .await?;
             drop(afc_client);
@@ -853,30 +921,80 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
                         .map_err(OpError::install_failed)
                 })
                 .await?;
-            ui.diagnostic(&format!("Đã mở {ip_route}, bắt đầu Upgrade {staging_dir}"));
+            ui.diagnostic(&format!(
+                "Đã mở {ip_route}, bắt đầu {} {staging_dir} (target={signed_bundle_id})",
+                if do_upgrade { "Upgrade" } else { "Install" }
+            ));
 
             op_ctx
                 .run_bounded(async {
                     Box::pin(isideload::sideload::install::install_staged_app(
                         &mut instproxy_client,
                         &staging_dir,
-                        true,
+                        do_upgrade,
                         &upload_cb,
                     ))
                     .await
-                    .map_err(|e| OpError::install_failed(explain("Cài đè qua Lockdown lỗi", &e)))
+                    .map_err(|e| map_install_err("Cài đặt qua Lockdown lỗi", &e))
                 })
                 .await?;
         }
 
+        // If we migrated to a new Bundle ID (different Team), automatically copy pairing.plist,
+        // local RSA signing key, and installation-identity.json into the new app via HouseArrest!
+        let mut transferred_setup = false;
+        if migrating_team && !do_upgrade && !signed_bundle_id.is_empty() {
+            ui.progress("Đang chép file ghép nối & khóa ký sang bản mới…", Some(0.97));
+            let sdir = storage_dir(req);
+            match op_ctx
+                .run_bounded(async {
+                    crate::host_device::transfer_migration_setup_files(
+                        &host,
+                        &pairing_path,
+                        &sdir,
+                        &signed_bundle_id,
+                        &team.team_id,
+                        &email,
+                        &udid,
+                        &ios_ver,
+                    )
+                    .await
+                    .map_err(OpError::install_failed)
+                })
+                .await
+            {
+                Ok(()) => {
+                    transferred_setup = true;
+                    ui.diagnostic(&format!(
+                        "Đã chép xong pairing.plist + khóa ký sang bản mới {signed_bundle_id} qua HouseArrest!"
+                    ));
+                }
+                Err(e) => {
+                    ui.diagnostic(&format!(
+                        "Cảnh báo: Đã cài xong {signed_bundle_id} nhưng chưa chép tự động được pairing qua HouseArrest ({}). Có thể nhập pairing.plist trực tiếp trong bản mới.",
+                        e.message
+                    ));
+                }
+            }
+        }
+
         let _ = crate::host_device::verify_installed_bundle(&host, &pairing_path, &signed_bundle_id)
             .await;
-        ui.progress("Đã ký lại và cài đè Dopamine-S thành công!", Some(1.0));
+        ui.progress(
+            if migrating_team {
+                "Đã chuyển sang bản Apple ID miễn phí (7 ngày) thành công!"
+            } else {
+                "Đã ký lại và cài đè Dopamine-S thành công!"
+            },
+            Some(1.0),
+        );
 
         let mut out = json!({
             "ok": true,
             "verified": true,
             "fast_refresh": false,
+            "migrated": migrating_team,
+            "transferred_setup": transferred_setup,
             "outcome": "succeeded",
             "bundle_id": signed_bundle_id,
             "team_id": team.team_id,
