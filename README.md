@@ -1,30 +1,94 @@
-# Dopamine-S
+<p align="center">
+  <img src="docs/assets/dopamine-s-showcase.jpg" alt="Dopamine-S Showcase" width="100%">
+</p>
 
-Bản **Dopamine `3.0.13` mã nguồn mở** tích hợp sẵn **tính năng tự gia hạn chứng chỉ hàng ngày (độc lập 1-slot)** và **bộ cài USB đa nền tảng cho Windows, macOS và Linux**, tối ưu cho phạm vi thiết bị rộng nhất có thể trên cả **iPhone và iPad** (từ **iOS/iPadOS 15.0 đến 18.7.1 & 26.0 – 26.0.1**, bao gồm **iPhone 8 Plus / A11 iOS 16.7.12**).
+<h1 align="center">Dopamine-S</h1>
 
-## Phạm vi hỗ trợ thiết bị & iOS (bám sát `opa334/Dopamine` `3.0.13`)
+<p align="center">
+  <strong>Jailbreak Rootless mã nguồn mở dựng trên <code>opa334/Dopamine 3.0.13</code> — Tích hợp sẵn Tự Gia Hạn 7 Ngày ngay trên iPhone/iPad (không cần PC) & Bộ cài USB cho Windows / macOS / Linux</strong>
+</p>
 
-| Dòng chip / Thiết bị | Phiên bản iOS / iPadOS hỗ trợ | Giao thức tự gia hạn trên máy |
+<p align="center">
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s8)</strong></a>
+  &nbsp;•&nbsp;
+  <a href="#phạm-vi-thiết-bị--ios-hỗ-trợ">Thiết bị hỗ trợ</a>
+  &nbsp;•&nbsp;
+  <a href="#hướng-dẫn-cài-đặt-nhanh-3-bước">Hướng dẫn cài nhanh</a>
+  &nbsp;•&nbsp;
+  <a href="#tự-gia-hạn-7-ngày-không-cần-máy-tính">Tự gia hạn 7 ngày</a>
+</p>
+
+---
+
+## Điểm nổi bật của Dopamine-S
+
+- **Giữ nguyên Passcode, Touch ID / Face ID & iCloud**: Khác với `palera1n` trên chip A11 (iPhone 8 / 8 Plus / X iOS 16 bắt buộc bỏ mật khẩu khóa màn hình và mất vân tay), `Dopamine-S` chạy ở chế độ semi-untethered nên **đặt mật khẩu khóa màn hình, dùng Touch ID / Face ID, Apple Pay và đăng nhập iCloud hoạt động nguyên vẹn 100%**.
+- **Khởi động lại máy không cần PC kích lại**: Sau khi tắt nguồn mở lại, app `Dopamine-S` và toàn bộ tweak vẫn còn nguyên — chỉ cần mở app trên điện thoại bấm **Jailbreak** vài giây là Sileo lên lại ngay.
+- **Tự gia hạn chứng chỉ 7 ngày độc lập ngay trên máy**: Dùng Apple ID miễn phí (1-slot) mà không cần cắm lại máy tính mỗi tuần. Tích hợp sẵn cơ chế gia hạn nhanh `misagent` (~2 giây, siêu nhẹ RAM cho cả máy 3 GB RAM như iPhone 8 Plus) cùng nhánh dự phòng ký lại đầy đủ streaming.
+- **Bộ cài USB gọn nhẹ cho cả 3 hệ điều hành**: Chỉ cần tải về giải nén và chạy 1 lần đầu tiên trên **Windows**, **macOS (Apple Silicon & Intel)** hoặc **Linux (`x86_64` & `aarch64`)** — tự ghép nối Trust USB, tự bật Wi-Fi Lockdown, tự ký và chép sẵn khóa ký + file ghép nối vào vùng bảo mật riêng của app.
+- **Giữ nguyên 100% lõi jailbreak gốc**: Đóng gói trực tiếp từ mã nguồn `opa334/Dopamine` phiên bản `3.0.13` (commit `5b1d2c1c3b`), giữ nguyên `BaseBin`, `Packages` và đủ 9 exploit frameworks (`ClearSword`, `DarkSword`, `Titan`, `badRecovery`, `dmaFail`, `kfd`, `momentarius`, `multicast_bytecopy`, `weightBufs`). Nếu cài qua **TrollStore**, app tự nhận diện trạng thái vĩnh viễn.
+
+---
+
+## Phạm vi thiết bị & iOS hỗ trợ
+
+Theo đúng phạm vi hỗ trợ của `opa334/Dopamine 3.0.13`:
+
+| Nhóm chip / Thiết bị | Phiên bản iOS / iPadOS hỗ trợ jailbreak | Giao thức tự gia hạn trên máy |
 |---|---|---|
-| **arm64** (iPhone 6s – **iPhone 8 Plus / iPhone X**, iPad arm64) | **iOS 15.0 – 18.7.1** (iPhone 8 Plus tối đa `16.7.16`, gồm `16.7.12`) | **Classic Lockdown** (`10.7.0.1:62078` + `LocalDevVPN`) |
-| **arm64e** (A14 – A17 / M1 – M2) | **iOS 15.0 – 17.3.1** | Classic Lockdown (15–16) / **RemotePairing** (17+) |
-| **arm64e A12 / A13** (iPhone XS / XR / 11, iPad A12/A13) | **iOS 15.0 – 18.7.1** & **26.0 – 26.0.1** | Classic Lockdown (15–16) / **RemotePairing** (17–26) |
+| **arm64** (A8–A11: iPhone 6s / 7 / 8 / 8 Plus / X, iPad arm64) | **iOS / iPadOS 15.0 – 18.7.1** *(iPhone 8/8 Plus/X dừng ở nhánh 16.7.x)* | Classic Lockdown (`10.7.0.1:62078` + `IP_BOUND_IF` + `heartbeat`) |
+| **arm64e A12 / A13** (iPhone XS / XR / 11 / SE 2, iPad A12 / A13) | **iOS / iPadOS 15.0 – 18.7.1** và **26.0 – 26.0.1** | Classic Lockdown (15–16) / RemotePairing RSD (17–26) |
+| **arm64e A14 trở lên** (iPhone 12 / 13 / 14 / 15, iPad M1 / M2...) | **iOS / iPadOS 15.0 – 17.3.1** | Classic Lockdown (15–16) / RemotePairing RSD (17+) |
 
-- Giữ nguyên **100% lõi jailbreak gốc** từ `opa334/Dopamine` commit `5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88` (`BaseBin`, `Packages`, và đủ 9 exploit frameworks: `ClearSword`, `DarkSword`, `Titan`, `badRecovery`, `dmaFail`, `kfd`, `momentarius`, `multicast_bytecopy`, `weightBufs`).
-- Nếu thiết bị cài qua **TrollStore** (iOS 15.0–16.6.1, 16.7 RC `20H18`, 17.0), `Dopamine-S` tự nhận diện `isInstalledThroughTrollStore` và báo trạng thái vĩnh viễn.
+> **Trạng thái kiểm chứng thực tế**: Đã xác minh chạy thành công toàn trình trên máy thật **iPhone 8 Plus (`iPhone10,2`, chip A11, iOS `16.7.12`)** — cài USB tự Trust trên Windows, jailbreak Sileo ổn định, giữ Passcode + Touch ID + iCloud, kết nối `LocalDevVPN` (`10.7.0.1`) và tự gia hạn 7 ngày ngay trên thiết bị. Các máy `arm64e` iOS 17–26 sử dụng đường truyền RemotePairing RSD chuẩn của `idevice` và sẽ tiếp tục nhận phản hồi kiểm chứng từ cộng đồng.
 
-## Tính năng tự gia hạn hàng ngày (độc lập hoàn toàn)
-- **Namespace tách biệt hoàn toàn**: Bundle ID `com.hongson117.dopamines` (+ `.TEAM_ID` khi ký 1-slot), Keychain riêng `com.hongson117.dopamines.keychain`, lưu trữ riêng trong `Library/Application Support/Dopamine-S/Storage` (được loại trừ khỏi backup iCloud/iTunes), URL scheme `dopamine-s://refresh`, `BGTaskScheduler` riêng.
-- **Gia hạn nhanh ~2 giây qua `misagent`**: Khi chứng chỉ cục bộ trùng khớp, `Dopamine-S` chỉ tải và cài profile 7 ngày (~10 KB) qua `misagent` (chạy trên cả Classic Lockdown iOS 15–16 lẫn RemotePairing iOS 17–26), tốn rất ít RAM & thời gian — tối ưu cho máy 3 GB RAM như iPhone 8 Plus.
-- **Dự phòng ký lại đầy đủ (streaming chống Jetsam)**: Nếu chứng chỉ đổi, `Dopamine-S` stream đóng gói ZIP đệm 64 KB (giữ nguyên symlink & đặt `Stored` cho file nén sẵn `.tar.zst`/`.png`/`.car`), ký tuần tự ít RAM toàn bộ 9 exploit `.framework` và tải lên qua AFC streaming 256 KB.
-- **Giao diện UIKit thuần iOS 15.0+**: Tích hợp thẳng vào menu chính Dopamine (`Tự gia hạn (7 ngày)`), hỗ trợ cả iPhone màn hình nhỏ (Home button) lẫn iPad.
-- **3 lớp tự động hóa**:
-  1. Phím tắt hàng ngày (`localdevvpn://enable?scheme=dopamine-s` → chờ 3s → `dopamine-s://refresh`).
-  2. Tự gia hạn khi mở app nếu quá 24h hoặc sắp hết hạn và `LocalDevVPN` đang bật.
-  3. `BGAppRefreshTask` kiểm tra hạn thực tế từ `embedded.mobileprovision` + thông báo nhắc.
+---
 
-## Bộ cài USB 3 hệ điều hành (Windows / macOS / Linux)
-- **Windows (`dopamine-s-windows.zip`)**: `dopamine-s-win.exe` + `Cai-Dopamine-S.bat` (x86_64).
-- **macOS (`dopamine-s-macos-universal.zip`)**: `dopamine-s-mac` (Universal `arm64` + `x86_64`) + `Cai-Dopamine-S.command`.
-- **Linux (`dopamine-s-linux-x86_64.tar.gz` & `dopamine-s-linux-aarch64.tar.gz`)**: `dopamine-s-linux` + `cai-dopamine-s.sh` (kết nối `/var/run/usbmuxd`).
-- Hỗ trợ cả **Apple ID miễn phí/trả phí (1-slot)** lẫn **`.p12` + `.mobileprovision`**, tự bật `EnableWifiDebugging`, tự chọn Classic Lockdown (iOS 15–16) hoặc RemotePairing (iOS 17–26) và chép sẵn `pairing.plist` + khóa ký vào thiết bị.
+## Tải về bản phát hành mới nhất
+
+Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s8`)](https://github.com/hongson117/Dopamine-S/releases/latest)**:
+
+| Hệ điều hành / Gói | File cần tải | Cách chạy |
+|---|---|---|
+| **Windows (x64)** | `dopamine-s-windows.zip` | Giải nén → chạy `Cai-Dopamine-S.bat` |
+| **macOS (Apple Silicon & Intel)** | `dopamine-s-macos-universal.zip` | Giải nén → chạy `Cai-Dopamine-S.command` |
+| **Linux (x86_64 / aarch64)** | `dopamine-s-linux-x86_64.tar.gz` / `dopamine-s-linux-aarch64.tar.gz` | Giải nén → chạy `./cai-dopamine-s.sh` |
+| **IPA / TrollStore** | `Dopamine-S.ipa` / `Dopamine-S.tipa` | Cài bằng TrollStore hoặc công cụ ký riêng |
+
+> **Lưu ý trên Windows**: Bộ cài cần có **Apple Devices** hoặc **iTunes** (bản cài truyền thống) để nhận thiết bị qua USB. Một số trình diệt virus (Windows Defender) có thể báo nhầm file exploit `kfd` khi giải nén IPA để ký — nếu gặp lỗi `os error 225`, chỉ cần tạm tắt *Real-time protection* trong Windows Security trong lúc cài rồi bật lại ngay sau khi cài xong.
+
+---
+
+## Hướng dẫn cài đặt nhanh (3 bước)
+
+1. **Cắm cáp USB & cài 1 lần đầu trên máy tính**
+   - Mở khóa iPhone/iPad, cắm cáp vào máy tính, bấm **Tin cậy (Trust)** nếu máy hỏi.
+   - Chạy `Cai-Dopamine-S.bat` (Windows) / `Cai-Dopamine-S.command` (macOS) / `./cai-dopamine-s.sh` (Linux) → chọn **`1`** và đăng nhập Apple ID (khuyên dùng Apple ID phụ miễn phí).
+   - Bộ cài sẽ tự ghép nối, bật Wi-Fi Lockdown, ký `Dopamine-S.ipa`, cài lên máy và chép sẵn khóa ký + file ghép nối vào app.
+2. **Tin cậy chứng chỉ & bật Chế độ nhà phát triển (iOS 16+)**
+   - Trên iPhone/iPad vào **Cài đặt → Cài đặt chung → Quản lý VPN & Thiết bị** → bấm **Tin cậy** Apple ID vừa dùng.
+   - Trên iOS 16+, bật **Chế độ nhà phát triển** trong **Cài đặt → Quyền riêng tư & Bảo mật → Chế độ nhà phát triển** và khởi động lại theo hướng dẫn của iOS.
+3. **Mở `Dopamine-S` và Jailbreak**
+   - Mở **`Dopamine-S`** → bấm **Jailbreak** → chọn trình quản lý gói **Sileo** (hoặc Zebra) → đợi máy respring là xong.
+
+---
+
+## Tự gia hạn 7 ngày không cần máy tính
+
+1. Cài app miễn phí **[LocalDevVPN](https://apps.apple.com/app/id6755608044)** từ App Store.
+2. Mở **`Dopamine-S`** → vào mục **Tự gia hạn (7 ngày)** → đăng nhập lại đúng Apple ID đã dùng ở bước cài USB (mật khẩu lưu trong Keychain độc lập của `Dopamine-S`).
+3. Bật **`LocalDevVPN`** → quay lại **Tự gia hạn (7 ngày)** → bấm **Gia hạn ngay (+7 ngày)**.
+4. *(Khuyên dùng)* Tạo 1 **Tự động hóa hàng ngày** trong ứng dụng **Phím tắt (Shortcuts)** của iOS (chọn khung giờ mỗi ngày, ví dụ 08:00 sáng) với 3 bước:
+   - Mở URL: `localdevvpn://enable?scheme=dopamine-s`
+   - Đợi: `3 giây`
+   - Mở URL: `dopamine-s://refresh`
+
+App sẽ tự gia hạn 7 ngày mỗi ngày mà không cần chạm vào máy tính nữa.
+
+---
+
+## Ghi công & Giấy phép
+
+- Lõi jailbreak: **[opa334/Dopamine](https://github.com/opa334/Dopamine)** (`3.0.13`, commit `5b1d2c1c3b`).
+- Lõi ký & giao tiếp thiết bị: dựa trên hệ sinh thái mã nguồn mở Rust (`idevice`, `isideload`, `apple-codesign-quick`).
+- Phát hành mã nguồn mở theo giấy phép của dự án gốc và MIT cho phần lõi tự gia hạn / bộ cài bổ sung.
