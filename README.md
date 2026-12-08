@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s8)</strong></a>
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s9)</strong></a>
   &nbsp;•&nbsp;
   <a href="#phạm-vi-thiết-bị--ios-hỗ-trợ">Thiết bị hỗ trợ</a>
   &nbsp;•&nbsp;
@@ -24,7 +24,7 @@
 
 - **Giữ nguyên Passcode, Touch ID / Face ID & iCloud**: Khác với `palera1n` trên chip A11 (iPhone 8 / 8 Plus / X iOS 16 bắt buộc bỏ mật khẩu khóa màn hình và mất vân tay), `Dopamine-S` chạy ở chế độ semi-untethered nên **đặt mật khẩu khóa màn hình, dùng Touch ID / Face ID, Apple Pay và đăng nhập iCloud hoạt động nguyên vẹn 100%**.
 - **Khởi động lại máy không cần PC kích lại**: Sau khi tắt nguồn mở lại, app `Dopamine-S` và toàn bộ tweak vẫn còn nguyên — chỉ cần mở app trên điện thoại bấm **Jailbreak** vài giây là Sileo lên lại ngay.
-- **Tự gia hạn chứng chỉ 7 ngày độc lập ngay trên máy**: Dùng Apple ID miễn phí (1-slot) mà không cần cắm lại máy tính mỗi tuần. Tích hợp sẵn cơ chế gia hạn nhanh `misagent` (~2 giây, siêu nhẹ RAM cho cả máy 3 GB RAM như iPhone 8 Plus) cùng nhánh dự phòng ký lại đầy đủ streaming.
+- **Tự gia hạn chứng chỉ 7 ngày & tự chuyển từ mọi nguồn cài ban đầu sang Apple ID miễn phí**: Dù bạn cài ban đầu bằng bộ cài USB, ESign, KSign, chứng chỉ Enterprise, `.p12`, Sideloadly hay Apple ID khác — chỉ cần nhập file ghép nối (`pairing.plist` / file `.mobiledevicepairing` sẵn có của SideStore ngay trong app Tệp, hoặc chạy `--pair-only` 5 giây) rồi đăng nhập Apple ID miễn phí và bấm **Gia hạn ngay**. App tự động chuyển sang bản 1-slot mới, tự chép sẵn khóa ký + file ghép nối sang bản mới qua `HouseArrest` trên `LocalDevVPN`, từ đó gia hạn nhanh ~2 giây qua `misagent` mỗi ngày mà không cần PC.
 - **Bộ cài USB gọn nhẹ cho cả 3 hệ điều hành**: Chỉ cần tải về giải nén và chạy 1 lần đầu tiên trên **Windows**, **macOS (Apple Silicon & Intel)** hoặc **Linux (`x86_64` & `aarch64`)** — tự ghép nối Trust USB, tự bật Wi-Fi Lockdown, tự ký và chép sẵn khóa ký + file ghép nối vào vùng bảo mật riêng của app.
 - **Có đủ 2 phiên bản Rootless & RootHide**:
   - **`Dopamine-S` (Rootless)** — dựng từ `opa334/Dopamine 3.0.13` (`5b1d2c1c3b`), cài trực tiếp hầu hết tweak rootless trên Sileo.
@@ -49,7 +49,7 @@ Theo đúng phạm vi hỗ trợ của `opa334/Dopamine 3.0.13`:
 
 ## Tải về bản phát hành mới nhất
 
-Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s8`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
+Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s9`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
 
 ### Nhánh 1 — `Dopamine-S` (Rootless · `opa334/Dopamine 3.0.13`)
 | Hệ điều hành / Gói | File cần tải | Cách chạy |
@@ -90,8 +90,10 @@ Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s8`)](https://githu
 ## Tự gia hạn 7 ngày không cần máy tính
 
 1. Cài app miễn phí **[LocalDevVPN](https://apps.apple.com/app/id6755608044)** từ App Store.
-2. Mở **`Dopamine-S`** → vào mục **Tự gia hạn (7 ngày)** → đăng nhập lại đúng Apple ID đã dùng ở bước cài USB (mật khẩu lưu trong Keychain độc lập của `Dopamine-S`).
-3. Bật **`LocalDevVPN`** → quay lại **Tự gia hạn (7 ngày)** → bấm **Gia hạn ngay (+7 ngày)**.
+2. Mở **`Dopamine-S`** (hoặc **`Dopamine-RH`**) → vào mục **Tự gia hạn (7 ngày)**:
+   - Nếu cài ban đầu từ ESign / KSign / Enterprise / Sideloadly và chưa có file ghép nối, bấm **Nhập file ghép nối (`pairing.plist`)** để chọn thẳng file `.mobiledevicepairing` / `pairingFile.plist` sẵn có của SideStore trong app **Tệp (Files)** (hoặc cắm cáp chạy phím `2` `--pair-only` trong 5 giây).
+   - Đăng nhập đúng Apple ID miễn phí muốn dùng để tự gia hạn (mật khẩu lưu trong Keychain độc lập).
+3. Bật **`LocalDevVPN`** → quay lại **Tự gia hạn (7 ngày)** → bấm **Gia hạn ngay (+7 ngày)** (nếu bản cũ cài bằng chứng chỉ/Team khác, app sẽ tự cài bản Apple ID miễn phí mới và tự bàn giao `pairing.plist` + khóa ký sang bản mới).
 4. *(Khuyên dùng)* Tạo 1 **Tự động hóa hàng ngày** trong ứng dụng **Phím tắt (Shortcuts)** của iOS (chọn khung giờ mỗi ngày, ví dụ 08:00 sáng) với 3 bước:
    - **Với bản Rootless (`Dopamine-S`)**:
      - Mở URL: `localdevvpn://enable?scheme=dopamine-s` → Đợi `3 giây` → Mở URL: `dopamine-s://refresh`
