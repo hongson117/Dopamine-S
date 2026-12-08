@@ -36,6 +36,18 @@ impl Ui {
         }
     }
 
+    pub fn diagnostic(&self, message: &str) {
+        let Some(f) = self.event else { return };
+        let payload = serde_json::json!({
+            "kind": "diagnostic",
+            "message": message,
+        })
+        .to_string();
+        if let Ok(c) = CString::new(payload) {
+            unsafe { f(self.ctx as *mut c_void, c.as_ptr()) };
+        }
+    }
+
     pub fn ask_blocking(&self, question: serde_json::Value) -> Option<String> {
         let f = self.prompt?;
         let c = CString::new(question.to_string()).ok()?;

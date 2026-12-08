@@ -51,6 +51,14 @@ static void ds_c_event_callback(void *ctx, const char *jsonEvent) {
         NSData *data = [NSData dataWithBytes:jsonEvent length:strlen(jsonEvent)];
         NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![dict isKindOfClass:[NSDictionary class]]) return;
+        NSString *kind = [dict[@"kind"] isKindOfClass:[NSString class]] ? dict[@"kind"] : @"";
+        if ([kind isEqualToString:@"diagnostic"]) {
+            NSString *msg = [dict[@"message"] isKindOfClass:[NSString class]] ? dict[@"message"] : @"";
+            if (msg.length > 0) {
+                [mgr appendLog:[NSString stringWithFormat:@"[DIAG] %@", msg]];
+            }
+            return;
+        }
         NSString *stage = [dict[@"stage"] isKindOfClass:[NSString class]] ? dict[@"stage"] : @"";
         double progress = [dict[@"progress"] isKindOfClass:[NSNumber class]] ? [dict[@"progress"] doubleValue] : -1.0;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -724,18 +732,20 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 
 - (void)appendLog:(NSString *)line {
     if (line.length == 0) return;
-    NSDateFormatter *df = [[NSDateFormatter alloc] init];
-    df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
-    NSString *entry = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], line];
-    NSString *path = [self logFilePath];
-    NSMutableString *existing = [NSMutableString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: [NSMutableString string];
-    [existing appendString:entry];
-    if (existing.length > 48000) {
-        [existing deleteCharactersInRange:NSMakeRange(0, existing.length - 32000)];
+    @synchronized (self) {
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+        NSString *entry = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], line];
+        NSString *path = [self logFilePath];
+        NSMutableString *existing = [NSMutableString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: [NSMutableString string];
+        [existing appendString:entry];
+        if (existing.length > 48000) {
+            [existing deleteCharactersInRange:NSMakeRange(0, existing.length - 32000)];
+        }
+        [existing writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSURL *url = [NSURL fileURLWithPath:path];
+        [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
     }
-    [existing writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    NSURL *url = [NSURL fileURLWithPath:path];
-    [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
 }
 
 - (NSString *)readDiagnosticLog {

@@ -162,13 +162,18 @@ impl GrandSlam {
             .context("Failed to send grandslam request")?;
 
         if let Some(retries) = retry_limit
-            && result.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+            && matches!(
+                result.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
+            )
         {
+            let status = result.status();
             if retries > 0 {
                 warn!(
-                    "Received 429 Too Many Requests, retrying request ({} retries left)",
-                    retries
+                    "Received {}, retrying request ({} retries left)",
+                    status, retries
                 );
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                 return Box::pin(self.plist_request(
                     url,
                     body,
@@ -177,7 +182,7 @@ impl GrandSlam {
                 ))
                 .await;
             } else {
-                bail!("Received 429 Too Many Requests, no retries left");
+                bail!("Received {}, no retries left", status);
             }
         }
 

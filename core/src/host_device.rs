@@ -11,6 +11,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::Duration;
 
+use idevice::afc::AfcClient;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
 use idevice::misagent::MisagentClient;
@@ -432,6 +433,60 @@ pub fn rsd_prop(hs: &RsdHandshake, key: &str) -> String {
         .to_string()
 }
 
+/// Stage-aware Classic Lockdown service connector that preserves exact stage, port, SSL flag,
+/// bound `utun*` interface, and underlying error across Lockdown -> StartService -> Service TCP/TLS.
+pub async fn connect_classic_service<S: IdeviceService>(
+    p: &BoundLoopbackProvider,
+    label: &str,
+) -> Result<(S, u16, bool), String> {
+    let route = p.route_summary();
+    let svc_name = S::service_name();
+
+    let mut ld = tokio::time::timeout(Duration::from_secs(9), LockdownClient::connect(p))
+        .await
+        .map_err(|_| format!("[{label}/Lockdown TCP timeout] Không tới được {route}."))?
+        .map_err(|e| format!("[{label}/Lockdown TCP lỗi] {route}: {e}"))?;
+
+    let pf = p
+        .get_pairing_file()
+        .await
+        .map_err(|e| format!("[{label}/Pairing lỗi] {e}"))?;
+
+    let legacy = tokio::time::timeout(Duration::from_secs(8), ld.start_session(&pf))
+        .await
+        .map_err(|_| format!("[{label}/Lockdown TLS timeout] {route}."))?
+        .map_err(|e| format!("[{label}/Lockdown TLS lỗi] {route}: {e}"))?;
+
+    let (port, ssl) = tokio::time::timeout(Duration::from_secs(8), ld.start_service(svc_name.clone()))
+        .await
+        .map_err(|_| format!("[{label}/StartService timeout] {svc_name} trên {route}."))?
+        .map_err(|e| format!("[{label}/StartService lỗi] {svc_name} trên {route}: {e}"))?;
+
+    let svc_route = match (&p.utun_name, p.utun_index, &p.utun_local_ip) {
+        (Some(name), Some(idx), Some(lip)) => {
+            format!("{}:{port} via {name}(if={idx}, local={lip}, ssl={ssl})", p.addr)
+        }
+        _ => format!("{}:{port} (unbound, ssl={ssl})", p.addr),
+    };
+
+    let mut dev = tokio::time::timeout(Duration::from_secs(9), p.connect(port))
+        .await
+        .map_err(|_| format!("[{label}/Service TCP timeout] Không tới được {svc_route}."))?
+        .map_err(|e| format!("[{label}/Service TCP lỗi] {svc_route}: {e}"))?;
+
+    if ssl {
+        tokio::time::timeout(Duration::from_secs(8), dev.start_session(&pf, legacy))
+            .await
+            .map_err(|_| format!("[{label}/Service TLS timeout] {svc_route}."))?
+            .map_err(|e| format!("[{label}/Service TLS lỗi] {svc_route}: {e}"))?;
+    }
+
+    let client = S::from_stream(dev)
+        .await
+        .map_err(|e| format!("[{label}/Init lỗi] {svc_route}: {e}"))?;
+    Ok((client, port, ssl))
+}
+
 pub async fn get_device_info(host: &str, pairing_path: &str) -> Result<serde_json::Value, String> {
     if is_rp_pairing(pairing_path) {
         let (_a, hs) = connect_rsd(host, pairing_path).await?;
@@ -446,32 +501,66 @@ pub async fn get_device_info(host: &str, pairing_path: &str) -> Result<serde_jso
     let p = provider(host, pairing_path)?;
     let route = p.route_summary();
     let (name, udid, ios) = get_device_info_lockdown(&p).await?;
+    let svc_probe = match connect_classic_service::<MisagentClient>(&p, "misagent").await {
+        Ok((mut client, port, ssl)) => match tokio::time::timeout(Duration::from_secs(6), client.copy_all()).await {
+            Ok(Ok(list)) => format!("misagent OK port={port} ssl={ssl} profiles={}", list.len()),
+            Ok(Err(e)) => format!("misagent port={port} copy_all ERR: {e}"),
+            Err(_) => format!("misagent port={port} copy_all timeout"),
+        },
+        Err(e) => format!("misagent ERR: {e}"),
+    };
     Ok(serde_json::json!({
         "name": name,
         "udid": udid,
         "ios": ios,
-        "mode": format!("lockdown ({route})"),
+        "mode": format!("lockdown ({route}; {svc_probe})"),
+        "service_probe": svc_probe,
     }))
 }
 
 pub async fn connect_misagent(
     host: &str,
     pairing_path: &str,
-) -> Result<(MisagentClient, Option<AdapterHandle>), String> {
+) -> Result<(MisagentClient, Option<AdapterHandle>, String), String> {
     if is_rp_pairing(pairing_path) {
         let (mut adapter, mut hs) = connect_rsd(host, pairing_path).await?;
         let client = MisagentClient::connect_rsd(&mut adapter, &mut hs)
             .await
             .map_err(|e| format!("Không mở được misagent (RemotePairing): {e}"))?;
-        return Ok((client, Some(adapter)));
+        return Ok((client, Some(adapter), "RemotePairing RSD".into()));
     }
     let p = provider(host, pairing_path)?;
     let route = p.route_summary();
-    let client = tokio::time::timeout(Duration::from_secs(12), MisagentClient::connect(&p))
-        .await
-        .map_err(|_| format!("[misagent timeout] Hết thời gian mở dịch vụ misagent trên {route}."))?
-        .map_err(|e| format!("[misagent lỗi] Không mở được misagent trên {route}: {e}"))?;
-    Ok((client, None))
+    let (client, port, ssl) = connect_classic_service::<MisagentClient>(&p, "misagent").await?;
+    Ok((
+        client,
+        None,
+        format!("{route} -> misagent port={port} ssl={ssl}"),
+    ))
+}
+
+pub async fn connect_afc_classic(
+    host: &str,
+    pairing_path: &str,
+) -> Result<(AfcClient, String), String> {
+    let p = provider(host, pairing_path)?;
+    let route = p.route_summary();
+    let (client, port, ssl) = connect_classic_service::<AfcClient>(&p, "afc").await?;
+    Ok((client, format!("{route} -> afc port={port} ssl={ssl}")))
+}
+
+pub async fn connect_installation_proxy_classic(
+    host: &str,
+    pairing_path: &str,
+) -> Result<(InstallationProxyClient, String), String> {
+    let p = provider(host, pairing_path)?;
+    let route = p.route_summary();
+    let (client, port, ssl) =
+        connect_classic_service::<InstallationProxyClient>(&p, "installation_proxy").await?;
+    Ok((
+        client,
+        format!("{route} -> installation_proxy port={port} ssl={ssl}"),
+    ))
 }
 
 pub async fn verify_installed_bundle(
