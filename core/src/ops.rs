@@ -658,7 +658,7 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
     ui.progress("Đang kết nối thiết bị qua VPN 10.7.0.1…", Some(0.05));
     let dev_info = op_ctx
         .run_bounded(async {
-            crate::host_device::get_device_info(&host, &pairing_path)
+            crate::host_device::get_device_info_basic(&host, &pairing_path)
                 .await
                 .map_err(OpError::classify)
         })
@@ -701,6 +701,24 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
                 .map_err(|e| OpError::classify(explain("Không đăng ký được thiết bị", &e)))
         })
         .await?;
+
+    // Keep ONE Classic Lockdown heartbeat (`com.apple.mobile.heartbeat`) alive for the entire
+    // renewal on iOS 15–16 over LocalDevVPN so `lockdownd` never drops `misagent`/`afc`/`installation_proxy`.
+    let _heartbeat_guard = if !crate::host_device::is_rp_pairing(&pairing_path) {
+        let guard = op_ctx
+            .run_bounded(async {
+                crate::host_device::start_classic_heartbeat(&host, &pairing_path)
+                    .await
+                    .map_err(OpError::classify)
+            })
+            .await?;
+        if let Some(ref g) = guard {
+            ui.diagnostic(&format!("Đã bật heartbeat giữ phiên: {}", g.summary));
+        }
+        guard
+    } else {
+        None
+    };
 
     // Fast 2-second misagent profile refresh first (minimal RAM/time on 3 GB iPhone 8 Plus).
     let mut fast_fallback_reason: Option<String> = None;
@@ -905,6 +923,17 @@ async fn self_renew_p12_op(
     };
 
     ui.progress("Đang cài provisioning profile mới qua misagent…", Some(0.50));
+    let _heartbeat_guard = if !crate::host_device::is_rp_pairing(&pairing_path) {
+        op_ctx
+            .run_bounded(async {
+                crate::host_device::start_classic_heartbeat(&host, &pairing_path)
+                    .await
+                    .map_err(OpError::classify)
+            })
+            .await?
+    } else {
+        None
+    };
     let (mut misagent, _adapter, _route) = op_ctx
         .run_bounded(async {
             crate::host_device::connect_misagent(&host, &pairing_path)

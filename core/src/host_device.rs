@@ -12,6 +12,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use idevice::afc::AfcClient;
+use idevice::heartbeat::HeartbeatClient;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
 use idevice::misagent::MisagentClient;
@@ -433,6 +434,63 @@ pub fn rsd_prop(hs: &RsdHandshake, key: &str) -> String {
         .to_string()
 }
 
+/// RAII guard for an active Classic Lockdown `com.apple.mobile.heartbeat` (Marco/Polo) session.
+/// On iOS 15–16 over TCP/Wi-Fi/LocalDevVPN, `lockdownd` immediately drops any spawned service
+/// (`misagent`, `afc`, `installation_proxy`) unless a heartbeat session is actively answering
+/// `Marco` with `Polo`. Keep ONE guard alive for the entire operation and drop it LAST.
+pub struct ClassicHeartbeatGuard {
+    handle: tokio::task::JoinHandle<()>,
+    pub summary: String,
+}
+
+impl Drop for ClassicHeartbeatGuard {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+pub async fn start_classic_heartbeat_for_provider(
+    p: &BoundLoopbackProvider,
+) -> Result<ClassicHeartbeatGuard, String> {
+    let route = p.route_summary();
+    let (mut hb, port, ssl) = connect_classic_service::<HeartbeatClient>(p, "heartbeat").await?;
+    let summary = format!("{route} -> heartbeat port={port} ssl={ssl}");
+    let handle = tokio::spawn(async move {
+        let mut interval = 15u64;
+        loop {
+            match hb.get_marco(interval.saturating_add(10)).await {
+                Ok(next_interval) => {
+                    interval = next_interval.max(5);
+                    if hb.send_polo().await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(ClassicHeartbeatGuard { handle, summary })
+}
+
+pub async fn start_classic_heartbeat(
+    host: &str,
+    pairing_path: &str,
+) -> Result<Option<ClassicHeartbeatGuard>, String> {
+    if is_rp_pairing(pairing_path) {
+        return Ok(None);
+    }
+    let p = provider(host, pairing_path)?;
+    let guard = start_classic_heartbeat_for_provider(&p).await?;
+    Ok(Some(guard))
+}
+
+fn fmt_idevice_err(e: &IdeviceError) -> String {
+    match e {
+        IdeviceError::Socket(io) => format!("socket io ({:?}: {io})", io.kind()),
+        other => other.to_string(),
+    }
+}
+
 /// Stage-aware Classic Lockdown service connector that preserves exact stage, port, SSL flag,
 /// bound `utun*` interface, and underlying error across Lockdown -> StartService -> Service TCP/TLS.
 pub async fn connect_classic_service<S: IdeviceService>(
@@ -445,22 +503,22 @@ pub async fn connect_classic_service<S: IdeviceService>(
     let mut ld = tokio::time::timeout(Duration::from_secs(9), LockdownClient::connect(p))
         .await
         .map_err(|_| format!("[{label}/Lockdown TCP timeout] Không tới được {route}."))?
-        .map_err(|e| format!("[{label}/Lockdown TCP lỗi] {route}: {e}"))?;
+        .map_err(|e| format!("[{label}/Lockdown TCP lỗi] {route}: {}", fmt_idevice_err(&e)))?;
 
     let pf = p
         .get_pairing_file()
         .await
-        .map_err(|e| format!("[{label}/Pairing lỗi] {e}"))?;
+        .map_err(|e| format!("[{label}/Pairing lỗi] {}", fmt_idevice_err(&e)))?;
 
     let legacy = tokio::time::timeout(Duration::from_secs(8), ld.start_session(&pf))
         .await
         .map_err(|_| format!("[{label}/Lockdown TLS timeout] {route}."))?
-        .map_err(|e| format!("[{label}/Lockdown TLS lỗi] {route}: {e}"))?;
+        .map_err(|e| format!("[{label}/Lockdown TLS lỗi] {route}: {}", fmt_idevice_err(&e)))?;
 
     let (port, ssl) = tokio::time::timeout(Duration::from_secs(8), ld.start_service(svc_name.clone()))
         .await
         .map_err(|_| format!("[{label}/StartService timeout] {svc_name} trên {route}."))?
-        .map_err(|e| format!("[{label}/StartService lỗi] {svc_name} trên {route}: {e}"))?;
+        .map_err(|e| format!("[{label}/StartService lỗi] {svc_name} trên {route}: {}", fmt_idevice_err(&e)))?;
 
     let svc_route = match (&p.utun_name, p.utun_index, &p.utun_local_ip) {
         (Some(name), Some(idx), Some(lip)) => {
@@ -472,22 +530,25 @@ pub async fn connect_classic_service<S: IdeviceService>(
     let mut dev = tokio::time::timeout(Duration::from_secs(9), p.connect(port))
         .await
         .map_err(|_| format!("[{label}/Service TCP timeout] Không tới được {svc_route}."))?
-        .map_err(|e| format!("[{label}/Service TCP lỗi] {svc_route}: {e}"))?;
+        .map_err(|e| format!("[{label}/Service TCP lỗi] {svc_route}: {}", fmt_idevice_err(&e)))?;
 
     if ssl {
         tokio::time::timeout(Duration::from_secs(8), dev.start_session(&pf, legacy))
             .await
             .map_err(|_| format!("[{label}/Service TLS timeout] {svc_route}."))?
-            .map_err(|e| format!("[{label}/Service TLS lỗi] {svc_route}: {e}"))?;
+            .map_err(|e| format!("[{label}/Service TLS lỗi] {svc_route}: {}", fmt_idevice_err(&e)))?;
     }
 
     let client = S::from_stream(dev)
         .await
-        .map_err(|e| format!("[{label}/Init lỗi] {svc_route}: {e}"))?;
+        .map_err(|e| format!("[{label}/Init lỗi] {svc_route}: {}", fmt_idevice_err(&e)))?;
     Ok((client, port, ssl))
 }
 
-pub async fn get_device_info(host: &str, pairing_path: &str) -> Result<serde_json::Value, String> {
+pub async fn get_device_info_basic(
+    host: &str,
+    pairing_path: &str,
+) -> Result<serde_json::Value, String> {
     if is_rp_pairing(pairing_path) {
         let (_a, hs) = connect_rsd(host, pairing_path).await?;
         let name = rsd_prop(&hs, "DeviceName");
@@ -501,13 +562,31 @@ pub async fn get_device_info(host: &str, pairing_path: &str) -> Result<serde_jso
     let p = provider(host, pairing_path)?;
     let route = p.route_summary();
     let (name, udid, ios) = get_device_info_lockdown(&p).await?;
-    let svc_probe = match connect_classic_service::<MisagentClient>(&p, "misagent").await {
-        Ok((mut client, port, ssl)) => match tokio::time::timeout(Duration::from_secs(6), client.copy_all()).await {
-            Ok(Ok(list)) => format!("misagent OK port={port} ssl={ssl} profiles={}", list.len()),
-            Ok(Err(e)) => format!("misagent port={port} copy_all ERR: {e}"),
-            Err(_) => format!("misagent port={port} copy_all timeout"),
+    Ok(serde_json::json!({
+        "name": name,
+        "udid": udid,
+        "ios": ios,
+        "mode": format!("lockdown ({route})"),
+    }))
+}
+
+pub async fn get_device_info(host: &str, pairing_path: &str) -> Result<serde_json::Value, String> {
+    if is_rp_pairing(pairing_path) {
+        return get_device_info_basic(host, pairing_path).await;
+    }
+    let p = provider(host, pairing_path)?;
+    let route = p.route_summary();
+    let (name, udid, ios) = get_device_info_lockdown(&p).await?;
+    let svc_probe = match start_classic_heartbeat_for_provider(&p).await {
+        Ok(_hb_guard) => match connect_classic_service::<MisagentClient>(&p, "misagent").await {
+            Ok((mut client, port, ssl)) => match tokio::time::timeout(Duration::from_secs(6), client.copy_all()).await {
+                Ok(Ok(list)) => format!("heartbeat+misagent OK port={port} ssl={ssl} profiles={}", list.len()),
+                Ok(Err(e)) => format!("misagent port={port} copy_all ERR: {}", fmt_idevice_err(&e)),
+                Err(_) => format!("misagent port={port} copy_all timeout"),
+            },
+            Err(e) => format!("misagent ERR: {e}"),
         },
-        Err(e) => format!("misagent ERR: {e}"),
+        Err(e) => format!("heartbeat ERR: {e}"),
     };
     Ok(serde_json::json!({
         "name": name,
