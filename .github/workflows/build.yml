@@ -330,8 +330,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" \
+          if gh release view "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S.ipa \
               Dopamine-S.tipa \
               dopamine-s-windows.zip \
@@ -341,7 +341,7 @@ jobs:
               SHA256SUMS.txt \
               --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" \
+            gh release create "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S.ipa \
               Dopamine-S.tipa \
               dopamine-s-windows.zip \
@@ -350,5 +350,14 @@ jobs:
               dopamine-s-linux-aarch64.tar.gz \
               SHA256SUMS.txt \
               --title "Dopamine-S ${GITHUB_REF_NAME} (Rootless + RootHide · Calendar-Day Auto-Renew + GitHub Self-Update)" \
-              --generate-notes
+              --generate-notes \
+            || gh release upload "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
+              Dopamine-S.ipa \
+              Dopamine-S.tipa \
+              dopamine-s-windows.zip \
+              dopamine-s-macos-universal.zip \
+              dopamine-s-linux-x86_64.tar.gz \
+              dopamine-s-linux-aarch64.tar.gz \
+              SHA256SUMS.txt \
+              --clobber
           fi
