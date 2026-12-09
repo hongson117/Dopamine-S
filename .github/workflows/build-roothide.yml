@@ -98,7 +98,7 @@ jobs:
       - name: Apply Dopamine-S RootHide patch (pure UIKit + libdopamine_renew.a)
         run: |
           TAG_ARG="${GITHUB_REF_NAME}"
-          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s10"; fi
+          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s11"; fi
           python3 ios/patches/apply_dopamine_s.py \
             --variant roothide \
             --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine-roothide" \
@@ -322,7 +322,7 @@ jobs:
               dopamine-s-roothide-linux-x86_64.tar.gz \
               dopamine-s-roothide-linux-aarch64.tar.gz \
               SHA256SUMS-roothide.txt \
-              --title "Dopamine-S ${GITHUB_REF_NAME} (Rootless + RootHide · Calendar-Day Auto-Renew + GitHub Self-Update)" \
+              --title "Dopamine-S ${GITHUB_REF_NAME} (Rootless + RootHide · Auto-Renew + GitHub Self-Update + Cloudflare Banner)" \
               --generate-notes \
             || gh release upload "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S-Roothide.ipa \

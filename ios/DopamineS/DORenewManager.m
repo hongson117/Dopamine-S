@@ -56,7 +56,7 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
 static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
 static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
-static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s10";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s11";
 
 @implementation DORenewProfileStatus
 @end
@@ -354,6 +354,9 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     [[UNUserNotificationCenter currentNotificationCenter]
         requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                       completionHandler:^(BOOL granted, NSError * _Nullable error) {}];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self checkGitHubUpdateForce:NO completion:nil];
+    });
 }
 
 - (BOOL)isAutoRenewDueForStatus:(DORenewProfileStatus *)st reason:(NSString * _Nullable * _Nullable)outReason {
@@ -1157,6 +1160,16 @@ static NSString * _Nullable ds_extract_sha256_for_filename(NSString *sumsText, N
         NSURL *webURL = [NSURL URLWithString:info.downloadURL];
         if (webURL) [[UIApplication sharedApplication] openURL:webURL options:@{} completionHandler:nil];
         if (completion) completion(YES, @"Đã mở trình duyệt tải gói .tipa mới.");
+        return;
+    }
+
+    [self ingestUSBStagedFilesIfNeeded];
+    if (self.savedAppleID.length == 0 || !self.hasSavedPassword) {
+        if (completion) completion(NO, @"Chưa đăng nhập Apple ID trong mục Tự gia hạn — hãy đăng nhập trước khi nâng cấp.");
+        return;
+    }
+    if (!self.hasPairingFile) {
+        if (completion) completion(NO, @"Chưa có file ghép nối (pairing.plist) — hãy nhập file hoặc chạy bộ cài USB 1 lần trước khi nâng cấp.");
         return;
     }
 

@@ -1,5 +1,6 @@
 #import "DORenewViewController.h"
 #import "DORenewManager.h"
+#import "DOAdBannerView.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 @interface DORenewViewController () <UIDocumentPickerDelegate>
@@ -20,6 +21,8 @@
 @property (nonatomic, strong) UILabel *updateStatusLabel;
 @property (nonatomic, strong) UIButton *checkUpdateButton;
 @property (nonatomic, strong) UIButton *installUpdateButton;
+@property (nonatomic, strong) DOAdBannerView *adBannerView;
+@property (nonatomic, strong) NSLayoutConstraint *adBannerHeightConstraint;
 @end
 
 @implementation DORenewViewController
@@ -51,6 +54,13 @@
     [DORenewManager sharedManager].presenterViewController = self;
     [self refreshUI];
     [[DORenewManager sharedManager] checkGitHubUpdateForce:NO completion:nil];
+    [self.adBannerView resumeRotation];
+    [self.adBannerView loadAdsIfNeeded];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    [self.adBannerView pauseRotation];
 }
 
 - (void)dealloc {
@@ -313,6 +323,25 @@
     [updInner addArrangedSubview:self.installUpdateButton];
     [updInner addArrangedSubview:self.checkUpdateButton];
     [self.stackView addArrangedSubview:updCard];
+
+    // 6. Remote Cloudflare Ad Banner (scrolls naturally inside stack, never covers any button)
+    self.adBannerView = [[DOAdBannerView alloc] initWithFrame:CGRectZero];
+    self.adBannerHeightConstraint = [self.adBannerView.heightAnchor constraintEqualToConstant:0.0];
+    self.adBannerHeightConstraint.active = YES;
+    [self.stackView addArrangedSubview:self.adBannerView];
+
+    __weak typeof(self) weakSelf = self;
+    self.adBannerView.onVisibilityChanged = ^(BOOL hasVisibleAd) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        CGFloat w = strongSelf.stackView.bounds.size.width;
+        if (w <= 0) w = MAX(260.0, strongSelf.view.bounds.size.width - 28.0);
+        strongSelf.adBannerHeightConstraint.constant = hasVisibleAd ? [DOAdBannerView recommendedHeightForWidth:w] : 0.0;
+        [UIView animateWithDuration:0.25 animations:^{
+            [strongSelf.view layoutIfNeeded];
+        }];
+    };
+    [self.adBannerView loadAdsIfNeeded];
 }
 
 - (void)didTapClose {

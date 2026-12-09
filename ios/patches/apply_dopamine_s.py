@@ -58,6 +58,7 @@ def patch_info_plist(plist_path: Path, cfg: dict, release_tag: str) -> None:
     info["CFBundleDisplayName"] = cfg["display_name"]
     info["DSReleaseTag"] = release_tag
     info["DSGitHubRepo"] = "hongson117/Dopamine-S"
+    info["DSAdsConfigURL"] = "https://torrplayer-ads.liensonoptic-vn.workers.dev/config.json"
     # Required for USB HouseArrest `vend_documents` staging of pairing.plist on both Apple ID & .p12;
     # DORenewManager immediately moves staged files into backup-excluded Library/Application Support.
     info["UIFileSharingEnabled"] = True
@@ -97,6 +98,9 @@ def patch_pbxproj(pbx_path: Path, cfg: dict) -> None:
     ID_MGR_HDR    = "D5A100072F00000100AA0007"
     ID_VC_HDR     = "D5A100082F00000100AA0008"
     ID_C_HDR      = "D5A100092F00000100AA0009"
+    ID_AD_HDR     = "D5A1000A2F00000100AA000A"
+    ID_AD_FILE    = "D5A1000B2F00000100AA000B"
+    ID_AD_BUILD   = "D5A1000C2F00000100AA000C"
 
     replacements = [
         # 1. PBXBuildFile entries (ObjC sources)
@@ -104,7 +108,8 @@ def patch_pbxproj(pbx_path: Path, cfg: dict) -> None:
             "\t\t8C71981A2ABF0E82003C6658 /* DOAppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 8C7198192ABF0E82003C6658 /* DOAppDelegate.m */; };",
             "\t\t8C71981A2ABF0E82003C6658 /* DOAppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 8C7198192ABF0E82003C6658 /* DOAppDelegate.m */; };\n"
             f"\t\t{ID_MGR_BUILD} /* DORenewManager.m in Sources */ = {{isa = PBXBuildFile; fileRef = {ID_MGR_FILE} /* DORenewManager.m */; }};\n"
-            f"\t\t{ID_VC_BUILD} /* DORenewViewController.m in Sources */ = {{isa = PBXBuildFile; fileRef = {ID_VC_FILE} /* DORenewViewController.m */; }};",
+            f"\t\t{ID_VC_BUILD} /* DORenewViewController.m in Sources */ = {{isa = PBXBuildFile; fileRef = {ID_VC_FILE} /* DORenewViewController.m */; }};\n"
+            f"\t\t{ID_AD_BUILD} /* DOAdBannerView.m in Sources */ = {{isa = PBXBuildFile; fileRef = {ID_AD_FILE} /* DOAdBannerView.m */; }};",
         ),
         # 2. PBXBuildFile entry (Rust staticlib)
         (
@@ -120,6 +125,8 @@ def patch_pbxproj(pbx_path: Path, cfg: dict) -> None:
             f"\t\t{ID_MGR_FILE} /* DORenewManager.m */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DORenewManager.m; sourceTree = \"<group>\"; }};\n"
             f"\t\t{ID_VC_HDR} /* DORenewViewController.h */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = DORenewViewController.h; sourceTree = \"<group>\"; }};\n"
             f"\t\t{ID_VC_FILE} /* DORenewViewController.m */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DORenewViewController.m; sourceTree = \"<group>\"; }};\n"
+            f"\t\t{ID_AD_HDR} /* DOAdBannerView.h */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = DOAdBannerView.h; sourceTree = \"<group>\"; }};\n"
+            f"\t\t{ID_AD_FILE} /* DOAdBannerView.m */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DOAdBannerView.m; sourceTree = \"<group>\"; }};\n"
             f"\t\t{ID_C_HDR} /* dopamine_renew.h */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = dopamine_renew.h; sourceTree = \"<group>\"; }};",
         ),
         # 4. PBXFileReference entry (Rust staticlib)
@@ -148,6 +155,8 @@ def patch_pbxproj(pbx_path: Path, cfg: dict) -> None:
             f"\t\t\t\t{ID_MGR_FILE} /* DORenewManager.m */,\n"
             f"\t\t\t\t{ID_VC_HDR} /* DORenewViewController.h */,\n"
             f"\t\t\t\t{ID_VC_FILE} /* DORenewViewController.m */,\n"
+            f"\t\t\t\t{ID_AD_HDR} /* DOAdBannerView.h */,\n"
+            f"\t\t\t\t{ID_AD_FILE} /* DOAdBannerView.m */,\n"
             f"\t\t\t\t{ID_C_HDR} /* dopamine_renew.h */,",
         ),
         # 8. PBXSourcesBuildPhase
@@ -155,7 +164,8 @@ def patch_pbxproj(pbx_path: Path, cfg: dict) -> None:
             "\t\t\t\t8C71981A2ABF0E82003C6658 /* DOAppDelegate.m in Sources */,",
             "\t\t\t\t8C71981A2ABF0E82003C6658 /* DOAppDelegate.m in Sources */,\n"
             f"\t\t\t\t{ID_MGR_BUILD} /* DORenewManager.m in Sources */,\n"
-            f"\t\t\t\t{ID_VC_BUILD} /* DORenewViewController.m in Sources */,",
+            f"\t\t\t\t{ID_VC_BUILD} /* DORenewViewController.m in Sources */,\n"
+            f"\t\t\t\t{ID_AD_BUILD} /* DOAdBannerView.m in Sources */,",
         ),
     ]
 
@@ -229,13 +239,73 @@ def patch_app_delegates_and_ui(dopamine_root: Path) -> None:
         "handleIncomingURL:",
     )
 
-    # 3. DOMainViewController.m — add "Tự gia hạn" button right into DOActionMenuView
+    # 3. DOMainViewController.m — add "Tự gia hạn" button + non-overlapping Cloudflare ad banner
     main_vc = app_dir / "UI" / "DOMainViewController.m"
     patch_file_once(
         main_vc,
         '#import "DOLogCrashViewController.h"\n',
-        '#import "DOLogCrashViewController.h"\n#import "../App Delegates/DORenewViewController.h"\n',
-        'DORenewViewController.h',
+        '#import "DOLogCrashViewController.h"\n#import "../App Delegates/DORenewViewController.h"\n#import "../App Delegates/DOAdBannerView.h"\n',
+        'DOAdBannerView.h',
+    )
+    patch_file_once(
+        main_vc,
+        "@property(nonatomic) BOOL hideHomeIndicator;\n\n@end",
+        "@property(nonatomic) BOOL hideHomeIndicator;\n"
+        "@property (nonatomic, strong) DOAdBannerView *adBannerView;\n"
+        "@property (nonatomic, strong) NSLayoutConstraint *adBannerHeightConstraint;\n"
+        "@property (nonatomic, strong) NSLayoutConstraint *stackCenterYConstraint;\n"
+        "@property (nonatomic, strong) NSLayoutConstraint *stackHeightConstraint;\n"
+        "@property (nonatomic, assign) CGFloat stackBaseStatusBarHeight;\n\n@end",
+        "adBannerHeightConstraint",
+    )
+    patch_file_once(
+        main_vc,
+        "    int statusBarHeight = fmax(15, [[UIApplication sharedApplication] keyWindow].safeAreaInsets.top - 20);\n\n"
+        "    [NSLayoutConstraint activateConstraints:@[\n"
+        "        [stackView.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:statusBarHeight],//-35\n"
+        "        [stackView.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:[DOGlobalAppearance isHomeButtonDevice] ? 0.78 : 0.73]\n"
+        "    ]];",
+        "    int statusBarHeight = fmax(15, [[UIApplication sharedApplication] keyWindow].safeAreaInsets.top - 20);\n"
+        "    self.stackBaseStatusBarHeight = (CGFloat)statusBarHeight;\n\n"
+        "    self.adBannerView = [[DOAdBannerView alloc] initWithFrame:CGRectZero];\n"
+        "    [self.view addSubview:self.adBannerView];\n"
+        "    self.adBannerHeightConstraint = [self.adBannerView.heightAnchor constraintEqualToConstant:0.0];\n\n"
+        "    self.stackCenterYConstraint = [stackView.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:statusBarHeight];\n"
+        "    self.stackCenterYConstraint.priority = UILayoutPriorityDefaultHigh;\n"
+        "    self.stackHeightConstraint = [stackView.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:[DOGlobalAppearance isHomeButtonDevice] ? 0.76 : 0.72];\n"
+        "    self.stackHeightConstraint.priority = UILayoutPriorityDefaultHigh;\n\n"
+        "    [NSLayoutConstraint activateConstraints:@[\n"
+        "        self.stackCenterYConstraint,\n"
+        "        self.stackHeightConstraint,\n"
+        "        [stackView.topAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8.0],\n"
+        "        [stackView.bottomAnchor constraintLessThanOrEqualToAnchor:self.adBannerView.topAnchor constant:-12.0],\n"
+        "        [self.adBannerView.leadingAnchor constraintEqualToAnchor:stackView.leadingAnchor],\n"
+        "        [self.adBannerView.trailingAnchor constraintEqualToAnchor:stackView.trailingAnchor],\n"
+        "        [self.adBannerView.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8.0],\n"
+        "        self.adBannerHeightConstraint,\n"
+        "    ]];\n\n"
+        "    __weak typeof(self) weakMainSelf = self;\n"
+        "    self.adBannerView.onVisibilityChanged = ^(BOOL hasVisibleAd) {\n"
+        "        __strong typeof(weakMainSelf) strongSelf = weakMainSelf;\n"
+        "        if (!strongSelf) return;\n"
+        "        CGFloat bannerW = strongSelf.adBannerView.bounds.size.width;\n"
+        "        if (bannerW <= 0) {\n"
+        "            bannerW = MAX(280.0, strongSelf.view.bounds.size.width - (UI_PADDING * 2.0));\n"
+        "            if ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad) {\n"
+        "                bannerW = MIN(bannerW, UI_IPAD_MAX_WIDTH);\n"
+        "            }\n"
+        "        }\n"
+        "        CGFloat targetH = hasVisibleAd ? [DOAdBannerView recommendedHeightForWidth:bannerW] : 0.0;\n"
+        "        strongSelf.adBannerHeightConstraint.constant = targetH;\n"
+        "        strongSelf.stackCenterYConstraint.constant = hasVisibleAd\n"
+        "            ? (strongSelf.stackBaseStatusBarHeight - 36.0)\n"
+        "            : strongSelf.stackBaseStatusBarHeight;\n"
+        "        [UIView animateWithDuration:0.30 animations:^{\n"
+        "            [strongSelf.view layoutIfNeeded];\n"
+        "        }];\n"
+        "    };\n"
+        "    [self.adBannerView loadAdsIfNeeded];",
+        "self.adBannerView = [[DOAdBannerView alloc]",
     )
     patch_file_once(
         main_vc,
@@ -245,6 +315,42 @@ def patch_app_delegates_and_ui(dopamine_root: Path) -> None:
         "            [self.navigationController pushViewController:[[DORenewViewController alloc] init] animated:YES];\n"
         "        }],\n",
         'identifier:@"auto-renew"',
+    )
+    patch_file_once(
+        main_vc,
+        "        [UIView animateWithDuration:0.75 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:2.0  options: UIViewAnimationOptionCurveEaseInOut animations:^{\n"
+        "            [headerView setTransform:CGAffineTransformMakeTranslation(0, -25)];\n"
+        "            self.updateButton.alpha = 0;\n"
+        "        } completion:nil];",
+        "        self.adBannerView.userInteractionEnabled = NO;\n"
+        "        [self.adBannerView pauseRotation];\n"
+        "        [UIView animateWithDuration:0.75 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:2.0  options: UIViewAnimationOptionCurveEaseInOut animations:^{\n"
+        "            [headerView setTransform:CGAffineTransformMakeTranslation(0, -25)];\n"
+        "            self.updateButton.alpha = 0;\n"
+        "            self.adBannerView.alpha = 0;\n"
+        "        } completion:nil];",
+        "self.adBannerView.alpha = 0;",
+    )
+    patch_file_once(
+        main_vc,
+        "- (void)viewWillAppear:(BOOL)animated\n"
+        "{\n"
+        "    [super viewWillAppear:animated];\n"
+        "    [self.jailbreakBtn.button setTitle:[self jailbreakButtonTitle] forState:UIControlStateNormal];\n"
+        "}",
+        "- (void)viewWillAppear:(BOOL)animated\n"
+        "{\n"
+        "    [super viewWillAppear:animated];\n"
+        "    [self.jailbreakBtn.button setTitle:[self jailbreakButtonTitle] forState:UIControlStateNormal];\n"
+        "    [self.adBannerView resumeRotation];\n"
+        "    [self.adBannerView loadAdsIfNeeded];\n"
+        "}\n\n"
+        "- (void)viewDidDisappear:(BOOL)animated\n"
+        "{\n"
+        "    [super viewDidDisappear:animated];\n"
+        "    [self.adBannerView pauseRotation];\n"
+        "}",
+        "[self.adBannerView resumeRotation]",
     )
     patch_file_once(
         main_vc,
@@ -270,7 +376,7 @@ def main() -> int:
     ap.add_argument("--repo-root", required=True, help="Path to Dopamine-S repository root")
     ap.add_argument("--staticlib", required=True, help="Path to built libdopamine_renew.a (aarch64-apple-ios)")
     ap.add_argument("--variant", choices=["rootless", "roothide"], default="rootless", help="Target Dopamine variant")
-    ap.add_argument("--release-tag", default=os.environ.get("DS_RELEASE_TAG", "v3.0.13-s10"), help="Release tag baked into DSReleaseTag")
+    ap.add_argument("--release-tag", default=os.environ.get("DS_RELEASE_TAG", "v3.0.13-s11"), help="Release tag baked into DSReleaseTag")
     args = ap.parse_args()
 
     cfg = VARIANT_CONFIG[args.variant]
@@ -286,16 +392,16 @@ def main() -> int:
     src_ios = repo_root / "ios" / "DopamineS"
     src_hdr = repo_root / "core" / "include" / "dopamine_renew.h"
 
-    for fname in ["DORenewManager.h", "DORenewManager.m", "DORenewViewController.h", "DORenewViewController.m"]:
+    for fname in ["DORenewManager.h", "DORenewManager.m", "DORenewViewController.h", "DORenewViewController.m", "DOAdBannerView.h", "DOAdBannerView.m"]:
         shutil.copy2(src_ios / fname, delegates_dir / fname)
         print(f"[copied] {fname} -> {delegates_dir}")
     shutil.copy2(src_hdr, delegates_dir / "dopamine_renew.h")
     shutil.copy2(staticlib, deps_dir / "libdopamine_renew.a")
     print(f"[copied] libdopamine_renew.a -> {deps_dir}")
 
-    release_tag = (args.release_tag or "v3.0.13-s10").strip()
+    release_tag = (args.release_tag or "v3.0.13-s11").strip()
     if not release_tag.startswith("v"):
-        release_tag = "v3.0.13-s10"
+        release_tag = "v3.0.13-s11"
     patch_info_plist(dopamine_root / "Application" / "Dopamine" / "Info.plist", cfg, release_tag)
     patch_pbxproj(dopamine_root / "Application" / "Dopamine.xcodeproj" / "project.pbxproj", cfg)
     patch_app_delegates_and_ui(dopamine_root)
