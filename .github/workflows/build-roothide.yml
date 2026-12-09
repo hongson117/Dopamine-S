@@ -2,6 +2,11 @@ name: Build Dopamine-S RootHide
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag (e.g. v3.0.13-s11) to bake into DSReleaseTag and attach RootHide assets"
+        required: false
+        default: ""
   push:
     tags: ["v*"]
 
@@ -33,7 +38,7 @@ jobs:
 
   build-roothide-ipa:
     needs: [rust-tests]
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Xcode Setup
         uses: maxim-lobanov/setup-xcode@v1
@@ -90,14 +95,14 @@ jobs:
         run: |
           git clone https://github.com/CRKatri/trustcache /tmp/trustcache
           cd /tmp/trustcache
-          export CFLAGS="-I$(brew --prefix openssl)/include -arch arm64"
-          export LDFLAGS="-L$(brew --prefix openssl)/lib -arch arm64"
+          export CFLAGS="-I$(brew --prefix openssl)/include -arch $(uname -m)"
+          export LDFLAGS="-L$(brew --prefix openssl)/lib -arch $(uname -m)"
           gmake -j$(sysctl -n hw.logicalcpu) OPENSSL=1
           sudo cp trustcache /opt/procursus/bin/
 
       - name: Apply Dopamine-S RootHide patch (pure UIKit + libdopamine_renew.a)
         run: |
-          TAG_ARG="${GITHUB_REF_NAME}"
+          TAG_ARG="${{ inputs.release_tag || github.ref_name }}"
           if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s11"; fi
           python3 ios/patches/apply_dopamine_s.py \
             --variant roothide \
@@ -163,7 +168,7 @@ jobs:
 
   build-macos-roothide:
     needs: [build-roothide-ipa]
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -298,13 +303,14 @@ jobs:
             dopamine-s-roothide-linux-x86_64.tar.gz
             dopamine-s-roothide-linux-aarch64.tar.gz
             SHA256SUMS-roothide.txt
-      - name: Attach RootHide assets to GitHub Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach RootHide assets to GitHub Release (tags or release_tag dispatch)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          REL_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
+          if gh release view "${REL_TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${REL_TAG}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S-Roothide.ipa \
               Dopamine-S-Roothide.tipa \
               dopamine-s-roothide-windows.zip \
@@ -314,7 +320,7 @@ jobs:
               SHA256SUMS-roothide.txt \
               --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
+            gh release create "${REL_TAG}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S-Roothide.ipa \
               Dopamine-S-Roothide.tipa \
               dopamine-s-roothide-windows.zip \
@@ -322,9 +328,9 @@ jobs:
               dopamine-s-roothide-linux-x86_64.tar.gz \
               dopamine-s-roothide-linux-aarch64.tar.gz \
               SHA256SUMS-roothide.txt \
-              --title "Dopamine-S ${GITHUB_REF_NAME} (Rootless + RootHide · Auto-Renew + GitHub Self-Update + Cloudflare Banner)" \
+              --title "Dopamine-S ${REL_TAG} (Rootless + RootHide · Auto-Renew + GitHub Self-Update + Cloudflare Banner)" \
               --generate-notes \
-            || gh release upload "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
+            || gh release upload "${REL_TAG}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S-Roothide.ipa \
               Dopamine-S-Roothide.tipa \
               dopamine-s-roothide-windows.zip \
