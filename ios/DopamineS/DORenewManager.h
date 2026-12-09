@@ -17,6 +17,19 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 @property (nonatomic, assign) BOOL isExpired;
 @end
 
+@interface DOGitHubUpdateInfo : NSObject
+@property (nonatomic, copy) NSString *currentTag;
+@property (nonatomic, copy) NSString *latestTag;
+@property (nonatomic, copy) NSString *releaseTitle;
+@property (nonatomic, copy) NSString *releaseNotes;
+@property (nonatomic, copy) NSString *assetName;
+@property (nonatomic, copy) NSString *downloadURL;
+@property (nonatomic, copy, nullable) NSString *expectedSHA256;
+@property (nonatomic, assign) int64_t assetSizeBytes;
+@property (nonatomic, assign) BOOL isNewer;
+@property (nonatomic, assign) BOOL isTrollStoreAsset;
+@end
+
 @interface DORenewManager : NSObject
 
 + (instancetype)sharedManager;
@@ -24,6 +37,9 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 @property (nonatomic, readonly) BOOL isRootHideVariant;
 @property (nonatomic, readonly, copy) NSString *urlScheme;
 @property (nonatomic, readonly, copy) NSString *appDisplayTitle;
+@property (nonatomic, readonly, copy) NSString *currentReleaseTag;
+@property (nonatomic, readonly, strong, nullable) DOGitHubUpdateInfo *latestUpdateInfo;
+@property (nonatomic, readonly) BOOL isCheckingUpdate;
 @property (nonatomic, readonly) BOOL isBusy;
 @property (nonatomic, readonly, copy) NSString *progressStage;
 @property (nonatomic, readonly) double progressFraction;
@@ -68,6 +84,14 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 /// Run standalone 1-slot self-renewal.
 - (void)renewNowInteractive:(BOOL)interactive
          forceFullReinstall:(BOOL)forceFull
+                 completion:(nullable void (^)(BOOL ok, NSString *message))completion;
+
+/// Check latest release on GitHub (`hongson117/Dopamine-S`) for this variant (Rootless / RootHide).
+- (void)checkGitHubUpdateForce:(BOOL)force
+                    completion:(nullable void (^)(DOGitHubUpdateInfo * _Nullable info, NSString * _Nullable errorMessage))completion;
+
+/// Download, verify SHA-256, sign with saved Apple ID, and upgrade in-place (or open TrollStore for .tipa).
+- (void)installGitHubUpdate:(DOGitHubUpdateInfo *)info
                  completion:(nullable void (^)(BOOL ok, NSString *message))completion;
 
 /// Cancel active operation.

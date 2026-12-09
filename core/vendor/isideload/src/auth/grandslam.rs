@@ -18,8 +18,6 @@ use crate::sideload::cert_identity::APPLE_ROOT;
 use crate::{SideloadError, anisette::AnisetteClientInfo, util::plist::PlistDataExtract};
 
 const URL_BAG: &str = "https://gsa.apple.com/grandslam/GsService2/lookup";
-const URL_BAG_CLIENT_INFO: &str =
-    "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 
 pub struct GrandSlam {
     pub client: reqwest_middleware::ClientWithMiddleware,
@@ -51,20 +49,17 @@ impl GrandSlam {
     /// Fetch the URL bag from GrandSlam and cache it
     pub async fn fetch_url_bag(
         client: &reqwest_middleware::ClientWithMiddleware,
-        mut base_headers: HeaderMap,
+        base_headers: HeaderMap,
     ) -> Result<Dictionary, Report> {
         debug!("Fetching URL bag from GrandSlam");
-        // Sending the android client info gets us the wrong url bag, so we lie for this request
-        base_headers.insert(
-            "X-Mme-Client-Info",
-            HeaderValue::from_str(URL_BAG_CLIENT_INFO)?,
-        );
         let resp = client
             .get(URL_BAG)
             .headers(base_headers)
             .send()
             .await
             .context("Failed to fetch URL Bag")?
+            .error_for_status()
+            .context("GrandSlam returned HTTP error for URL Bag")?
             .text()
             .await
             .context("Failed to read URL Bag response text")?;
@@ -162,18 +157,13 @@ impl GrandSlam {
             .context("Failed to send grandslam request")?;
 
         if let Some(retries) = retry_limit
-            && matches!(
-                result.status(),
-                reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
-            )
+            && result.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
         {
-            let status = result.status();
             if retries > 0 {
                 warn!(
-                    "Received {}, retrying request ({} retries left)",
-                    status, retries
+                    "Received 429 Too Many Requests, retrying request ({} retries left)",
+                    retries
                 );
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                 return Box::pin(self.plist_request(
                     url,
                     body,
@@ -182,7 +172,7 @@ impl GrandSlam {
                 ))
                 .await;
             } else {
-                bail!("Received {}, no retries left", status);
+                bail!("Received 429 Too Many Requests, no retries left");
             }
         }
 
@@ -221,9 +211,11 @@ impl GrandSlam {
             headers.insert("Content-Type", HeaderValue::from_static("application/json"));
             headers.insert("Accept", HeaderValue::from_static("application/json"));
         }
+        let sanitized_client_info =
+            crate::anisette::remote_v3::sanitize_client_info(&client_info.client_info);
         headers.insert(
             "X-Mme-Client-Info",
-            HeaderValue::from_str(&client_info.client_info)?,
+            HeaderValue::from_str(&sanitized_client_info)?,
         );
         headers.insert(
             "User-Agent",
@@ -265,6 +257,8 @@ impl GrandSlam {
             // Apple's midStartProvisioning sets a session cookie that
             // midFinishProvisioning requires; without it Apple returns -45025 "unknown session".
             .cookie_store(true)
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(30))
             .danger_accept_invalid_certs(debug)
             .connection_verbose(debug)
             // .pool_max_idle_per_host(0)

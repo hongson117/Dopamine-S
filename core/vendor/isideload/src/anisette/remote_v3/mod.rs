@@ -22,12 +22,25 @@ use crate::anisette::{
     AnisetteDataResponse,
     remote_v3::{state::AnisetteState, websocket::WsMessage},
 };
-use crate::auth::grandslam::GrandSlam;
+use crate::auth::grandslam::{GrandSlam, GrandSlamErrorChecker};
 use crate::util::plist::PlistDataExtract;
 use crate::util::storage::{SideloadingStorage, new_storage};
 
-pub const DEFAULT_ANISETTE_V3_URL: &str = "https://ani.jkcoxson.com";
-pub const ANISETTE_STATE_KEY: &str = "anisette_state";
+pub const DEFAULT_ANISETTE_V3_URL: &str = "https://ani.iloader.app";
+pub const ANISETTE_STATE_KEY: &str = "ani_state";
+pub const DEFAULT_CLIENT_INFO: &str =
+    "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+pub const DEFAULT_USER_AGENT: &str = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0";
+
+/// Apple GSA edge rejects `<macOS;` OS labels with HTTP 503/401 since Nov 2026
+/// (SideStore #1745 / #1809). Normalize any `<macOS;` token to `<Mac OS X;`.
+pub fn sanitize_client_info(raw: &str) -> String {
+    if raw.contains("<macOS;") {
+        raw.replace("<macOS;", "<Mac OS X;")
+    } else {
+        raw.to_string()
+    }
+}
 
 pub struct RemoteV3AnisetteProvider {
     pub state: Option<AnisetteState>,
@@ -36,6 +49,7 @@ pub struct RemoteV3AnisetteProvider {
     serial_number: String,
     client: reqwest_middleware::ClientWithMiddleware,
     websocket_proxy: Option<String>,
+    client_info_override: Option<AnisetteClientInfo>,
 }
 
 impl RemoteV3AnisetteProvider {
@@ -57,6 +71,10 @@ impl RemoteV3AnisetteProvider {
             serial_number,
             client: Self::build_reqwest_client(None)?,
             websocket_proxy: None,
+            client_info_override: Some(AnisetteClientInfo {
+                client_info: DEFAULT_CLIENT_INFO.to_string(),
+                user_agent: DEFAULT_USER_AGENT.to_string(),
+            }),
         })
     }
 
@@ -78,6 +96,12 @@ impl RemoteV3AnisetteProvider {
                 .with(WasmProxyMiddleware::new(websocket_proxy))
                 .build())
         } else {
+            #[cfg(not(feature = "wasm"))]
+            let client = ClientBuilder::new()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .timeout(std::time::Duration::from_secs(20))
+                .build()?;
+            #[cfg(feature = "wasm")]
             let client = ClientBuilder::new().build()?;
 
             Ok(MwClientBuilder::new(client).build())
@@ -106,6 +130,14 @@ impl RemoteV3AnisetteProvider {
         self.serial_number = serial_number;
         self
     }
+
+    pub fn set_client_info_override(
+        mut self,
+        client_info_override: Option<AnisetteClientInfo>,
+    ) -> RemoteV3AnisetteProvider {
+        self.client_info_override = client_info_override;
+        self
+    }
 }
 
 #[cfg_attr(feature = "wasm", async_trait::async_trait(?Send))]
@@ -119,9 +151,14 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         self.fetch_headers(Some(sim)).await
     }
 
-    // Can be hardcoded, but apple is changing things so much nowadays it makes more sense to just get it from the server
     async fn get_client_info(&self) -> Result<AnisetteClientInfo, Report> {
-        let info = self
+        if let Some(over) = self.client_info_override.as_ref() {
+            return Ok(AnisetteClientInfo {
+                client_info: sanitize_client_info(&over.client_info),
+                user_agent: over.user_agent.clone(),
+            });
+        }
+        let mut info = self
             .client
             .get(format!("{}/v3/client_info", self.url))
             .send()
@@ -132,13 +169,7 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
             .json::<AnisetteClientInfo>()
             .await
             .context("Failed to parse /v3/client_info response")?;
-
-        // let info = AnisetteClientInfo {
-        //     client_info:
-        //         "<Pixel 7> <Android;14;UQ1A.240205.002> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-        //             .to_string(),
-        //     user_agent: "akd/1.0 CFNetwork/808.1.4".to_string(),
-        // };
+        info.client_info = sanitize_client_info(&info.client_info);
         Ok(info)
     }
 
@@ -280,6 +311,27 @@ impl RemoteV3AnisetteProvider {
         url: &str,
         proxy_url: Option<&str>,
     ) -> Result<(), Report> {
+        #[cfg(not(feature = "wasm"))]
+        {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(35),
+                Self::provision_inner(state, gs, url, proxy_url),
+            )
+            .await
+            .map_err(|_| report!("Anisette provisioning exchange timed out after 35s"))?
+        }
+        #[cfg(feature = "wasm")]
+        {
+            Self::provision_inner(state, gs, url, proxy_url).await
+        }
+    }
+
+    async fn provision_inner(
+        state: &mut AnisetteState,
+        gs: &Arc<GrandSlam>,
+        url: &str,
+        proxy_url: Option<&str>,
+    ) -> Result<(), Report> {
         let start_provisioning = gs.get_url("midStartProvisioning")?;
         let end_provisioning = gs.get_url("midFinishProvisioning")?;
 
@@ -288,16 +340,6 @@ impl RemoteV3AnisetteProvider {
             .replace("http://", "ws://");
 
         debug!("Starting provisioning at {}", websocket_url);
-        // let (mut ws_stream, _) = timeout(
-        //     Duration::from_secs(30),
-        //     tokio_tungstenite::connect_async(&websocket_url),
-        // )
-        // .await
-        // .map_err(|_| {
-        //     report!("Timed out connecting to provisioning socket. Try a different anisette server.")
-        // })
-        // .context("Failed to connect to provisioning socket")?
-        // .context("Failed to connect to provisioning socket")?;
 
         let mut ws = AppWebSocket::connect(&websocket_url, proxy_url.as_deref())
             .await
@@ -306,7 +348,9 @@ impl RemoteV3AnisetteProvider {
         debug!("Connected to provisioning socket");
 
         loop {
-            let Some(msg) = ws.next().await else { continue };
+            let Some(msg) = ws.next().await else {
+                bail!("Provisioning socket closed unexpectedly (EOF)");
+            };
             let msg = msg?;
 
             let text = match msg {
@@ -343,7 +387,9 @@ impl RemoteV3AnisetteProvider {
                             None,
                         )
                         .await
-                        .context("Failed to send start provisioning request")?;
+                        .context("Failed to send start provisioning request")?
+                        .check_grandslam_error()
+                        .context("Start provisioning rejected by GrandSlam")?;
 
                     let spim = response
                         .get_str("spim")
@@ -375,7 +421,9 @@ impl RemoteV3AnisetteProvider {
                             None,
                         )
                         .await
-                        .context("Failed to send end provisioning request")?;
+                        .context("Failed to send end provisioning request")?
+                        .check_grandslam_error()
+                        .context("End provisioning rejected by GrandSlam")?;
 
                     ws.send_text(
                         serde_json::json!({
@@ -390,7 +438,7 @@ impl RemoteV3AnisetteProvider {
                         .into(),
                     )
                     .await
-                    .context("Failed to send start provisioning data")?;
+                    .context("Failed to send end provisioning data")?;
                 }
                 ProvisioningMessage::ProvisioningSuccess { adi_pb } => {
                     state.adi_pb = Some(BASE64_STANDARD.decode(adi_pb)?);
@@ -448,4 +496,21 @@ enum AnisetteHeaders {
         #[serde(rename = "X-Apple-I-MD-RINFO")]
         routing_info: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_client_info_rewrites_macos_label() {
+        assert_eq!(
+            sanitize_client_info("<MacBookPro18,3> <macOS;26.6;25F84> <com.apple.AuthKit/1>"),
+            "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1>"
+        );
+        assert_eq!(
+            sanitize_client_info(DEFAULT_CLIENT_INFO),
+            DEFAULT_CLIENT_INFO
+        );
+    }
 }

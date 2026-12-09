@@ -130,10 +130,13 @@ jobs:
       - name: Apply Dopamine-S patch (pure UIKit + libdopamine_renew.a)
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
+          TAG_ARG="${GITHUB_REF_NAME}"
+          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s10"; fi
           python3 ios/patches/apply_dopamine_s.py \
             --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine" \
             --repo-root "${GITHUB_WORKSPACE}" \
-            --staticlib "${GITHUB_WORKSPACE}/core/target/aarch64-apple-ios/release/libdopamine_renew.a"
+            --staticlib "${GITHUB_WORKSPACE}/core/target/aarch64-apple-ios/release/libdopamine_renew.a" \
+            --release-tag "${TAG_ARG}"
 
       - name: Build Dopamine-S.ipa
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
@@ -327,13 +330,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            Dopamine-S.ipa \
-            Dopamine-S.tipa \
-            dopamine-s-windows.zip \
-            dopamine-s-macos-universal.zip \
-            dopamine-s-linux-x86_64.tar.gz \
-            dopamine-s-linux-aarch64.tar.gz \
-            SHA256SUMS.txt \
-            --title "Dopamine-S ${GITHUB_REF_NAME} (Upstream Dopamine 3.0.13 + Daily Auto-Renew)" \
-            --generate-notes
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" \
+              Dopamine-S.ipa \
+              Dopamine-S.tipa \
+              dopamine-s-windows.zip \
+              dopamine-s-macos-universal.zip \
+              dopamine-s-linux-x86_64.tar.gz \
+              dopamine-s-linux-aarch64.tar.gz \
+              SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              Dopamine-S.ipa \
+              Dopamine-S.tipa \
+              dopamine-s-windows.zip \
+              dopamine-s-macos-universal.zip \
+              dopamine-s-linux-x86_64.tar.gz \
+              dopamine-s-linux-aarch64.tar.gz \
+              SHA256SUMS.txt \
+              --title "Dopamine-S ${GITHUB_REF_NAME} (Rootless + RootHide · Calendar-Day Auto-Renew + GitHub Self-Update)" \
+              --generate-notes
+          fi

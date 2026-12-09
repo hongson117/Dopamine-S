@@ -17,6 +17,9 @@
 @property (nonatomic, strong) UIButton *fullResignButton;
 @property (nonatomic, strong) UIButton *vpnButton;
 @property (nonatomic, strong) UISwitch *dailySwitch;
+@property (nonatomic, strong) UILabel *updateStatusLabel;
+@property (nonatomic, strong) UIButton *checkUpdateButton;
+@property (nonatomic, strong) UIButton *installUpdateButton;
 @end
 
 @implementation DORenewViewController
@@ -47,6 +50,7 @@
     [self.navigationController setNavigationBarHidden:YES animated:NO];
     [DORenewManager sharedManager].presenterViewController = self;
     [self refreshUI];
+    [[DORenewManager sharedManager] checkGitHubUpdateForce:NO completion:nil];
 }
 
 - (void)dealloc {
@@ -281,6 +285,34 @@
     [cfgInner addArrangedSubview:shortcutBtn];
     [cfgInner addArrangedSubview:logBtn];
     [self.stackView addArrangedSubview:cfgCard];
+
+    // 5. GitHub Self-Update Card
+    UIStackView *updInner = nil;
+    UIView *updCard = [self makeGlassCardWithStack:&updInner];
+    UILabel *updHeader = [[UILabel alloc] init];
+    updHeader.text = @"Cập nhật trực tiếp từ GitHub";
+    updHeader.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    updHeader.textColor = [UIColor whiteColor];
+
+    self.updateStatusLabel = [[UILabel alloc] init];
+    self.updateStatusLabel.font = [UIFont systemFontOfSize:12.5];
+    self.updateStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
+    self.updateStatusLabel.numberOfLines = 0;
+
+    self.installUpdateButton = [self makeButtonWithTitle:@"Tải, ký & nâng cấp bản mới"
+                                                   color:[UIColor colorWithRed:0.16 green:0.54 blue:0.96 alpha:1.0]
+                                                  action:@selector(didTapInstallUpdate)];
+    self.installUpdateButton.hidden = YES;
+
+    self.checkUpdateButton = [self makeButtonWithTitle:@"Kiểm tra bản mới trên GitHub"
+                                                 color:[UIColor colorWithWhite:1.0 alpha:0.12]
+                                                action:@selector(didTapCheckUpdate)];
+
+    [updInner addArrangedSubview:updHeader];
+    [updInner addArrangedSubview:self.updateStatusLabel];
+    [updInner addArrangedSubview:self.installUpdateButton];
+    [updInner addArrangedSubview:self.checkUpdateButton];
+    [self.stackView addArrangedSubview:updCard];
 }
 
 - (void)didTapClose {
@@ -368,6 +400,38 @@
         self.renewNowButton.configuration = rCfg;
         self.fullResignButton.enabled = YES;
     }
+
+    // Update GitHub Self-Update card
+    DOGitHubUpdateInfo *upd = mgr.latestUpdateInfo;
+    if (mgr.isCheckingUpdate) {
+        self.updateStatusLabel.text = [NSString stringWithFormat:@"Bản đang cài: %@ · Đang kiểm tra GitHub…", mgr.currentReleaseTag];
+        self.checkUpdateButton.enabled = NO;
+        self.installUpdateButton.hidden = YES;
+    } else if (upd && upd.isNewer) {
+        double mb = (double)upd.assetSizeBytes / (1024.0 * 1024.0);
+        self.updateStatusLabel.text = [NSString stringWithFormat:@"Có bản mới: %@ (đang dùng %@) · %@ (%.1f MB)\nTự kiểm tra SHA-256, ký bằng Apple ID và nâng cấp giữ nguyên dữ liệu.",
+                                       upd.latestTag, upd.currentTag, upd.assetName, mb];
+        self.updateStatusLabel.textColor = [UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0];
+        UIButtonConfiguration *iCfg = [self.installUpdateButton.configuration copy];
+        iCfg.title = upd.isTrollStoreAsset
+            ? [NSString stringWithFormat:@"Cài %@ qua TrollStore", upd.latestTag]
+            : [NSString stringWithFormat:@"Tải, ký & nâng cấp lên %@", upd.latestTag];
+        self.installUpdateButton.configuration = iCfg;
+        self.installUpdateButton.hidden = NO;
+        self.installUpdateButton.enabled = !mgr.isBusy;
+        self.checkUpdateButton.enabled = !mgr.isBusy;
+    } else if (upd) {
+        self.updateStatusLabel.text = [NSString stringWithFormat:@"Đang ở bản mới nhất: %@ (GitHub: %@)", mgr.currentReleaseTag, upd.latestTag];
+        self.updateStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+        self.installUpdateButton.hidden = YES;
+        self.checkUpdateButton.enabled = !mgr.isBusy;
+    } else {
+        self.updateStatusLabel.text = [NSString stringWithFormat:@"Bản đang cài: %@ (%@)\nNguồn: github.com/hongson117/Dopamine-S",
+                                       mgr.currentReleaseTag, mgr.isRootHideVariant ? @"RootHide" : @"Rootless"];
+        self.updateStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+        self.installUpdateButton.hidden = YES;
+        self.checkUpdateButton.enabled = !mgr.isBusy;
+    }
 }
 
 #pragma mark - Actions
@@ -434,6 +498,32 @@
 
 - (void)didToggleDailySwitch:(UISwitch *)sender {
     [DORenewManager sharedManager].dailyAutoRenewEnabled = sender.isOn;
+}
+
+- (void)didTapCheckUpdate {
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    [mgr checkGitHubUpdateForce:YES completion:^(DOGitHubUpdateInfo * _Nullable info, NSString * _Nullable errorMessage) {
+        [self refreshUI];
+        if (errorMessage.length > 0) {
+            [self showAlertTitle:@"Không kiểm tra được GitHub" message:errorMessage];
+        } else if (info && info.isNewer) {
+            [self showAlertTitle:[NSString stringWithFormat:@"Có bản mới %@", info.latestTag]
+                         message:[NSString stringWithFormat:@"Phát hiện bản %@ (%@). Bấm nút xanh \"Tải, ký & nâng cấp\" để cập nhật ngay trên máy.", info.latestTag, info.assetName]];
+        } else if (info) {
+            [self showAlertTitle:@"Đã là bản mới nhất"
+                         message:[NSString stringWithFormat:@"Bạn đang dùng %@ (mới nhất trên GitHub: %@).", info.currentTag, info.latestTag]];
+        }
+    }];
+}
+
+- (void)didTapInstallUpdate {
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    DOGitHubUpdateInfo *info = mgr.latestUpdateInfo;
+    if (!info || mgr.isBusy) return;
+    [mgr installGitHubUpdate:info completion:^(BOOL ok, NSString *message) {
+        [self showAlertTitle:ok ? @"Nâng cấp hoàn tất" : @"Nâng cấp chưa hoàn tất" message:message];
+        [self refreshUI];
+    }];
 }
 
 - (void)didTapAppleID {

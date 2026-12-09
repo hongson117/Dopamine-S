@@ -2,6 +2,7 @@
 #import "dopamine_renew.h"
 
 #import <BackgroundTasks/BackgroundTasks.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 #import <UserNotifications/UserNotifications.h>
 #import <arpa/inet.h>
@@ -52,12 +53,21 @@ static NSString *const kPrefLastRenewFast       = @"ds_last_renew_fast";
 static NSString *const kPrefLastSuccessSummary  = @"ds_last_success_summary";
 static NSString *const kPrefFastExpiresUnix     = @"ds_fast_renew_expires_unix";
 static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
+static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
+static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
+static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s10";
 
 @implementation DORenewProfileStatus
 @end
 
-@interface DORenewManager ()
+@implementation DOGitHubUpdateInfo
+@end
+
+@interface DORenewManager () <NSURLSessionDownloadDelegate>
 @property (nonatomic, assign) BOOL isBusy;
+@property (nonatomic, assign) BOOL isCheckingUpdate;
+@property (nonatomic, strong, nullable) DOGitHubUpdateInfo *latestUpdateInfo;
 @property (nonatomic, copy) NSString *progressStage;
 @property (nonatomic, assign) double progressFraction;
 @property (nonatomic, copy, nullable) NSString *lastError;
@@ -66,6 +76,9 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 @property (nonatomic, assign) BOOL lastRenewWasFast;
 @property (nonatomic, copy, nullable) NSString *activeOpID;
 @property (nonatomic, strong) dispatch_queue_t workerQueue;
+@property (nonatomic, strong, nullable) NSURLSessionDownloadTask *activeDownloadTask;
+@property (nonatomic, copy, nullable) void (^downloadFinishedBlock)(NSURL * _Nullable tempFile, NSError * _Nullable err);
+@property (nonatomic, strong, nullable) DOGitHubUpdateInfo *pendingVPNUpdateInfo;
 @end
 
 static void ds_c_event_callback(void *ctx, const char *jsonEvent) {
@@ -239,6 +252,22 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     return ds_is_roothide_bundle() ? @"Dopamine-RH" : @"Dopamine-S";
 }
 
+- (NSString *)currentReleaseTag {
+    id raw = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"DSReleaseTag"];
+    if ([raw isKindOfClass:[NSString class]] && ((NSString *)raw).length > 0) {
+        return (NSString *)raw;
+    }
+    return kDSFallbackReleaseTag;
+}
+
+- (NSString *)githubRepoSlug {
+    id raw = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"DSGitHubRepo"];
+    if ([raw isKindOfClass:[NSString class]] && ((NSString *)raw).length > 0) {
+        return (NSString *)raw;
+    }
+    return kDSDefaultGitHubRepo;
+}
+
 #pragma mark - Private Storage (Excluded From Backup + USB Staging Ingestion)
 
 - (NSString *)privateStoragePath {
@@ -327,16 +356,53 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
                       completionHandler:^(BOOL granted, NSError * _Nullable error) {}];
 }
 
+- (BOOL)isAutoRenewDueForStatus:(DORenewProfileStatus *)st reason:(NSString * _Nullable * _Nullable)outReason {
+    if (!st || st.isTrollStore || !st.hasProfile) return NO;
+    int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
+    // Infer initial install time from (expiresUnix - 7 days) if lastRenewedUnix has not been recorded yet.
+    int64_t effectiveLast = self.lastRenewedUnix;
+    if (effectiveLast <= 0 && st.expiresUnix > (7 * 86400)) {
+        effectiveLast = st.expiresUnix - (7 * 86400);
+    }
+    if (effectiveLast > 0) {
+        NSDate *lastDate = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)effectiveLast];
+        BOOL isNewCalendarDay = ![[NSCalendar currentCalendar] isDateInToday:lastDate];
+        if (isNewCalendarDay && st.remainingDays < 6.85) {
+            if (outReason) *outReason = [NSString stringWithFormat:@"đã sang ngày mới (còn %.2f ngày)", st.remainingDays];
+            return YES;
+        }
+        if ((now - effectiveLast) >= 86400) {
+            if (outReason) *outReason = [NSString stringWithFormat:@"quá 24h (%.1fh, còn %.2f ngày)", (double)(now - effectiveLast) / 3600.0, st.remainingDays];
+            return YES;
+        }
+    }
+    if (st.remainingDays < 5.8) {
+        if (outReason) *outReason = [NSString stringWithFormat:@"còn dưới 5.8 ngày (%.2f ngày)", st.remainingDays];
+        return YES;
+    }
+    return NO;
+}
+
 - (void)applicationDidBecomeActive {
     [self ingestUSBStagedFilesIfNeeded];
+
+    if (self.pendingVPNUpdateInfo && [self isLoopbackVPNActive] && !self.isBusy) {
+        DOGitHubUpdateInfo *upd = self.pendingVPNUpdateInfo;
+        self.pendingVPNUpdateInfo = nil;
+        [self appendLog:[NSString stringWithFormat:@"LocalDevVPN đã bật — tiếp tục nâng cấp lên %@.", upd.latestTag]];
+        [self installGitHubUpdate:upd completion:nil];
+        return;
+    }
 
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     if ([ud boolForKey:kPrefPendingVPNRenew]) {
         [ud setBool:NO forKey:kPrefPendingVPNRenew];
         if ([self isLoopbackVPNActive]) {
-            [self appendLog:@"LocalDevVPN đã bật — bắt đầu gia hạn Dopamine-S."];
+            [self appendLog:@"LocalDevVPN đã bật — bắt đầu gia hạn tự động."];
             [self renewNowInteractive:YES forceFullReinstall:NO completion:nil];
             return;
+        } else {
+            [self appendLog:@"[AUTO-FG] Quay lại từ LocalDevVPN nhưng VPN 10.7.0.1 vẫn chưa bật."];
         }
     }
 
@@ -345,12 +411,25 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     if (st.isTrollStore) return;
     if (!self.hasPairingFile || self.savedAppleID.length == 0 || !self.hasSavedPassword) return;
 
-    int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
-    BOOL dueByDailyWindow = (self.lastRenewedUnix > 0) && ((now - self.lastRenewedUnix) >= 86400);
-    BOOL dueByLowDays = st.hasProfile && st.remainingDays < 5.5;
-    if ((dueByDailyWindow || dueByLowDays) && [self isLoopbackVPNActive]) {
-        [self appendLog:@"Đến lịch tự gia hạn hàng ngày (foreground) + VPN 10.7.0.1 sẵn sàng."];
+    NSString *dueReason = nil;
+    if (![self isAutoRenewDueForStatus:st reason:&dueReason]) return;
+
+    if ([self isLoopbackVPNActive]) {
+        [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) + VPN 10.7.0.1 sẵn sàng → tự gia hạn.", dueReason ?: @"hàng ngày"]];
         [self renewNowInteractive:NO forceFullReinstall:NO completion:nil];
+    } else if ([self isLocalDevVPNInstalled]) {
+        // Automatically bounce through LocalDevVPN once per 4 hours so a new day auto-renews with zero extra taps.
+        int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
+        int64_t lastBounce = (int64_t)[ud doubleForKey:kPrefLastAutoVPNBounce];
+        if ((now - lastBounce) >= (4 * 3600)) {
+            [ud setDouble:(double)now forKey:kPrefLastAutoVPNBounce];
+            [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng VPN 10.7.0.1 đang tắt → tự mở LocalDevVPN để gia hạn.", dueReason ?: @"hàng ngày"]];
+            [self openLocalDevVPNOrStoreAndPendingRenew:YES];
+        } else {
+            [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng VPN 10.7.0.1 đang tắt (đã thử mở VPN gần đây, chờ bật thủ công).", dueReason ?: @"hàng ngày"]];
+        }
+    } else {
+        [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng chưa cài LocalDevVPN.", dueReason ?: @"hàng ngày"]];
     }
 }
 
@@ -394,9 +473,16 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 - (void)scheduleNextBackgroundCheck {
     if (!self.dailyAutoRenewEnabled) return;
     BGAppRefreshTaskRequest *req = [[BGAppRefreshTaskRequest alloc] initWithIdentifier:ds_app_refresh_task_id()];
-    req.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:6 * 3600];
+    req.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:4 * 3600];
     NSError *err = nil;
     [[BGTaskScheduler sharedScheduler] submitTaskRequest:req error:&err];
+
+    BGProcessingTaskRequest *proc = [[BGProcessingTaskRequest alloc] initWithIdentifier:ds_processing_task_id()];
+    proc.requiresNetworkConnectivity = YES;
+    proc.requiresExternalPower = NO;
+    proc.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:4 * 3600];
+    NSError *procErr = nil;
+    [[BGTaskScheduler sharedScheduler] submitTaskRequest:proc error:&procErr];
 }
 
 - (void)handleBackgroundTask:(BGTask *)task budgetSeconds:(int)budgetSeconds {
@@ -409,26 +495,30 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
         return;
     }
 
-    int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
-    BOOL due = ((self.lastRenewedUnix > 0) && ((now - self.lastRenewedUnix) >= 86400)) || (st.hasProfile && st.remainingDays < 5.5);
+    NSString *dueReason = nil;
+    BOOL due = [self isAutoRenewDueForStatus:st reason:&dueReason];
+    BOOL hasCreds = (self.hasPairingFile && self.savedAppleID.length > 0 && self.hasSavedPassword);
+    BOOL vpnUp = [self isLoopbackVPNActive];
+    [self appendLog:[NSString stringWithFormat:@"[AUTO-BG] Tỉnh dậy (%@): due=%d (%@) vpn=%d creds=%d rem=%.2fd",
+                     task.identifier ?: @"bg", due ? 1 : 0, dueReason ?: @"chưa đến hạn", vpnUp ? 1 : 0, hasCreds ? 1 : 0, st.remainingDays]];
     if (!due) {
         [task setTaskCompletedWithSuccess:YES];
         return;
     }
 
-    if (!self.hasPairingFile || self.savedAppleID.length == 0 || !self.hasSavedPassword) {
-        if (st.hasProfile && st.remainingDays <= 2.5) {
-            [self postLocalNotificationWithTitle:@"Dopamine-S sắp hết hạn chứng chỉ"
-                                            body:[NSString stringWithFormat:@"Còn %.1f ngày. Mở Dopamine-S để đăng nhập Apple ID và gia hạn.", st.remainingDays]];
+    if (!hasCreds) {
+        if (st.hasProfile && st.remainingDays <= 3.0) {
+            [self postLocalNotificationWithTitle:[NSString stringWithFormat:@"%@ sắp hết hạn chứng chỉ", self.appDisplayTitle]
+                                            body:[NSString stringWithFormat:@"Còn %.1f ngày. Mở %@ để đăng nhập Apple ID và gia hạn.", st.remainingDays, self.appDisplayTitle]];
         }
         [task setTaskCompletedWithSuccess:YES];
         return;
     }
 
-    if (![self isLoopbackVPNActive]) {
-        if (st.hasProfile && st.remainingDays <= 2.5) {
-            [self postLocalNotificationWithTitle:@"Cần bật LocalDevVPN để gia hạn Dopamine-S"
-                                            body:[NSString stringWithFormat:@"Dopamine-S còn %.1f ngày. Mở LocalDevVPN rồi mở Dopamine-S để gia hạn 7 ngày.", st.remainingDays]];
+    if (!vpnUp) {
+        if (st.hasProfile && st.remainingDays <= 4.0) {
+            [self postLocalNotificationWithTitle:[NSString stringWithFormat:@"Cần bật LocalDevVPN để gia hạn %@", self.appDisplayTitle]
+                                            body:[NSString stringWithFormat:@"%@ còn %.1f ngày. Mở %@ (sẽ tự bật LocalDevVPN & gia hạn 7 ngày).", self.appDisplayTitle, st.remainingDays, self.appDisplayTitle]];
         }
         [task setTaskCompletedWithSuccess:YES];
         return;
@@ -436,11 +526,14 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 
     __weak typeof(self) weakSelf = self;
     task.expirationHandler = ^{
+        [weakSelf appendLog:@"[AUTO-BG] Hết thời gian chạy nền của iOS — hủy tác vụ an toàn."];
         [weakSelf cancelCurrentOperation];
     };
 
-    [self runRenewWithInteractive:NO forceFull:NO budgetSeconds:budgetSeconds completion:^(BOOL ok, NSString *msg) {
-        [weakSelf postLocalNotificationWithTitle:ok ? @"Dopamine-S đã tự gia hạn nền (7 ngày)" : @"Dopamine-S cần bạn mở để gia hạn"
+    [self runRenewWithInteractive:NO forceFull:NO overrideIPAPath:nil budgetSeconds:budgetSeconds completion:^(BOOL ok, NSString *msg) {
+        [weakSelf postLocalNotificationWithTitle:ok
+                                       ? [NSString stringWithFormat:@"%@ đã tự gia hạn nền (7 ngày)", weakSelf.appDisplayTitle]
+                                       : [NSString stringWithFormat:@"%@ cần bạn mở để gia hạn", weakSelf.appDisplayTitle]
                                             body:msg];
         [task setTaskCompletedWithSuccess:ok];
     }];
@@ -715,14 +808,19 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 - (void)renewNowInteractive:(BOOL)interactive
          forceFullReinstall:(BOOL)forceFull
                  completion:(nullable void (^)(BOOL ok, NSString *message))completion {
-    [self runRenewWithInteractive:interactive forceFull:forceFull budgetSeconds:interactive ? 240 : 45 completion:completion];
+    [self runRenewWithInteractive:interactive
+                        forceFull:forceFull
+                  overrideIPAPath:nil
+                    budgetSeconds:interactive ? 240 : 45
+                       completion:completion];
 }
 
 - (void)runRenewWithInteractive:(BOOL)interactive
                       forceFull:(BOOL)forceFull
+                overrideIPAPath:(nullable NSString *)overrideIPAPath
                   budgetSeconds:(int)budgetSeconds
                      completion:(nullable void (^)(BOOL ok, NSString *message))completion {
-    if (self.isBusy) {
+    if (self.isBusy && overrideIPAPath.length == 0) {
         if (completion) completion(NO, @"Đang có tác vụ gia hạn chạy.");
         return;
     }
@@ -732,23 +830,32 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     NSString *password = [self readKeychainPassword] ?: @"";
     if (appleID.length == 0 || password.length == 0) {
         NSString *err = @"Chưa đăng nhập Apple ID trong mục Tự gia hạn.";
+        self.isBusy = NO;
         self.lastError = err;
+        [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
         if (completion) completion(NO, err);
         return;
     }
     if (!self.hasPairingFile) {
         NSString *err = @"Chưa có file ghép nối (pairing.plist). Hãy chạy bộ cài USB 1 lần trên máy tính.";
+        self.isBusy = NO;
         self.lastError = err;
+        [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
         if (completion) completion(NO, err);
         return;
     }
 
+    BOOL isGitHubUpgrade = (overrideIPAPath.length > 0);
     NSString *opID = NSUUID.UUID.UUIDString;
     self.activeOpID = opID;
     self.isBusy = YES;
     self.lastError = nil;
-    self.progressStage = @"Đang khởi động gia hạn Dopamine-S…";
-    self.progressFraction = 0.02;
+    self.progressStage = isGitHubUpgrade
+        ? [NSString stringWithFormat:@"Đang ký & nâng cấp %@ từ bản tải GitHub…", self.appDisplayTitle]
+        : [NSString stringWithFormat:@"Đang khởi động gia hạn %@…", self.appDisplayTitle];
+    if (!isGitHubUpgrade) {
+        self.progressFraction = 0.02;
+    }
     [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
 
     NSString *bundlePath = [NSBundle mainBundle].bundlePath ?: @"";
@@ -756,7 +863,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     NSString *pairingPath = [self pairingFilePath];
 
     dispatch_async(self.workerQueue, ^{
-        NSDictionary *req = @{
+        NSMutableDictionary *req = [@{
             @"op_id": opID,
             @"bundle_path": bundlePath,
             @"storage_dir": storageDir,
@@ -765,10 +872,16 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
             @"apple_id": appleID,
             @"password": password,
             @"interactive": @(interactive),
-            @"force_full_reinstall": @(forceFull),
+            @"force_full_reinstall": @(forceFull || isGitHubUpgrade),
             @"budget_seconds": @(budgetSeconds),
-        };
+        } mutableCopy];
+        if (isGitHubUpgrade) {
+            req[@"override_ipa_path"] = overrideIPAPath;
+        }
         NSDictionary *res = [self invokeCoreOp:@"self_renew" payload:req interactive:interactive];
+        if (isGitHubUpgrade) {
+            [[NSFileManager defaultManager] removeItemAtPath:overrideIPAPath error:nil];
+        }
         BOOL ok = [res[@"ok"] boolValue];
         BOOL fast = [res[@"fast_refresh"] boolValue];
         BOOL migrated = [res[@"migrated"] boolValue];
@@ -778,7 +891,9 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
         NSString *msg = nil;
 
         if (ok) {
-            if (migrated) {
+            if (isGitHubUpgrade) {
+                msg = [NSString stringWithFormat:@"Đã tải, ký và nâng cấp %@ lên bản mới từ GitHub thành công! (Giữ nguyên dữ liệu & chứng chỉ 7 ngày)", self.appDisplayTitle];
+            } else if (migrated) {
                 msg = transferred
                     ? [NSString stringWithFormat:@"Đã chuyển sang bản %@ ký bằng Apple ID miễn phí (%@) và tự chép sẵn file ghép nối + khóa ký!\n\nHãy mở icon %@ mới trên Màn hình chính để tự gia hạn 7 ngày hàng ngày (có thể xóa bản chứng chỉ cũ).", self.appDisplayTitle, newBundleID, self.appDisplayTitle]
                     : [NSString stringWithFormat:@"Đã cài xong bản %@ ký bằng Apple ID miễn phí (%@)! Hãy mở icon %@ mới trên Màn hình chính và nhập file ghép nối để tự gia hạn 7 ngày hàng ngày.", self.appDisplayTitle, newBundleID, self.appDisplayTitle];
@@ -820,9 +935,368 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 }
 
 - (void)cancelCurrentOperation {
+    if (self.activeDownloadTask) {
+        [self.activeDownloadTask cancel];
+        self.activeDownloadTask = nil;
+    }
     NSString *opID = self.activeOpID;
     if (opID.length > 0) {
         ds_cancel(opID.UTF8String);
+    }
+}
+
+#pragma mark - GitHub Self-Update (Rootless & RootHide)
+
+static NSArray<NSNumber *> *ds_parse_tag_components(NSString *tag) {
+    NSString *clean = [tag.lowercaseString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([clean hasPrefix:@"v"]) clean = [clean substringFromIndex:1];
+    // Split main semver (e.g. 3.0.13) and -sN build number (e.g. -s10)
+    NSInteger major = 0, minor = 0, patch = 0, sBuild = 0;
+    NSArray<NSString *> *dashParts = [clean componentsSeparatedByString:@"-"];
+    NSArray<NSString *> *dots = [dashParts.firstObject componentsSeparatedByString:@"."];
+    if (dots.count > 0) major = dots[0].integerValue;
+    if (dots.count > 1) minor = dots[1].integerValue;
+    if (dots.count > 2) patch = dots[2].integerValue;
+    for (NSUInteger i = 1; i < dashParts.count; i++) {
+        NSString *p = dashParts[i];
+        if ([p hasPrefix:@"s"] && p.length > 1) {
+            sBuild = [[p substringFromIndex:1] integerValue];
+            break;
+        }
+    }
+    return @[@(major), @(minor), @(patch), @(sBuild)];
+}
+
+static BOOL ds_is_tag_newer(NSString *candidateTag, NSString *currentTag) {
+    if (candidateTag.length == 0 || [candidateTag isEqualToString:currentTag]) return NO;
+    NSArray<NSNumber *> *a = ds_parse_tag_components(candidateTag);
+    NSArray<NSNumber *> *b = ds_parse_tag_components(currentTag);
+    for (NSUInteger i = 0; i < 4; i++) {
+        NSComparisonResult r = [a[i] compare:b[i]];
+        if (r == NSOrderedDescending) return YES;
+        if (r == NSOrderedAscending) return NO;
+    }
+    return NO;
+}
+
+static NSString * _Nullable ds_streaming_sha256_of_file(NSString *path) {
+    NSInputStream *stream = [NSInputStream inputStreamWithFileAtPath:path];
+    if (!stream) return nil;
+    [stream open];
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    uint8_t buf[65536];
+    while (stream.hasBytesAvailable) {
+        NSInteger n = [stream read:buf maxLength:sizeof(buf)];
+        if (n < 0) {
+            [stream close];
+            return nil;
+        }
+        if (n == 0) break;
+        CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
+    }
+    [stream close];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
+static NSString * _Nullable ds_extract_sha256_for_filename(NSString *sumsText, NSString *filename) {
+    if (sumsText.length == 0 || filename.length == 0) return nil;
+    NSArray<NSString *> *lines = [sumsText componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    for (NSString *raw in lines) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (line.length < 66) continue;
+        if ([line hasSuffix:filename]) {
+            NSString *sha = [[line substringToIndex:64] lowercaseString];
+            NSCharacterSet *nonHex = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
+            if ([sha rangeOfCharacterFromSet:nonHex].location == NSNotFound) {
+                return sha;
+            }
+        }
+    }
+    return nil;
+}
+
+- (void)checkGitHubUpdateForce:(BOOL)force
+                    completion:(nullable void (^)(DOGitHubUpdateInfo * _Nullable info, NSString * _Nullable errorMessage))completion {
+    if (self.isCheckingUpdate) {
+        if (completion) completion(self.latestUpdateInfo, nil);
+        return;
+    }
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
+    int64_t lastCheck = (int64_t)[ud doubleForKey:kPrefLastUpdateCheckUnix];
+    if (!force && self.latestUpdateInfo && (now - lastCheck) < (6 * 3600)) {
+        if (completion) completion(self.latestUpdateInfo, nil);
+        return;
+    }
+
+    self.isCheckingUpdate = YES;
+    [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+
+    NSString *repo = [self githubRepoSlug];
+    NSURL *apiURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/releases/latest", repo]];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:apiURL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20.0];
+    [req setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
+    [req setValue:@"Dopamine-S-Updater/1.0" forHTTPHeaderField:@"User-Agent"];
+
+    BOOL isRH = self.isRootHideVariant;
+    DORenewProfileStatus *st = [self currentProfileStatus];
+    BOOL isTroll = st.isTrollStore;
+    NSString *curTag = self.currentReleaseTag;
+
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable err) {
+        void (^finish)(DOGitHubUpdateInfo * _Nullable, NSString * _Nullable) = ^(DOGitHubUpdateInfo * _Nullable outInfo, NSString * _Nullable outErr) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.isCheckingUpdate = NO;
+                if (outInfo) {
+                    self.latestUpdateInfo = outInfo;
+                    [[NSUserDefaults standardUserDefaults] setDouble:(double)[[NSDate date] timeIntervalSince1970] forKey:kPrefLastUpdateCheckUnix];
+                }
+                [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+                if (completion) completion(outInfo, outErr);
+            });
+        };
+
+        if (err || !data) {
+            finish(nil, [NSString stringWithFormat:@"Không kết nối được GitHub: %@", err.localizedDescription ?: @"lỗi mạng"]);
+            return;
+        }
+        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+        if (http && http.statusCode >= 400) {
+            finish(nil, [NSString stringWithFormat:@"GitHub API trả HTTP %ld.", (long)http.statusCode]);
+            return;
+        }
+        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![json isKindOfClass:[NSDictionary class]]) {
+            finish(nil, @"Phản hồi GitHub JSON không hợp lệ.");
+            return;
+        }
+        NSString *latestTag = [json[@"tag_name"] isKindOfClass:[NSString class]] ? json[@"tag_name"] : @"";
+        NSString *title = [json[@"name"] isKindOfClass:[NSString class]] ? json[@"name"] : latestTag;
+        NSString *notes = [json[@"body"] isKindOfClass:[NSString class]] ? json[@"body"] : @"";
+        NSArray *assets = [json[@"assets"] isKindOfClass:[NSArray class]] ? json[@"assets"] : @[];
+
+        NSString *wantExt = isTroll ? @".tipa" : @".ipa";
+        NSString *wantName = isRH
+            ? [@"Dopamine-S-Roothide" stringByAppendingString:wantExt]
+            : [@"Dopamine-S" stringByAppendingString:wantExt];
+        NSString *wantSums = isRH ? @"SHA256SUMS-roothide.txt" : @"SHA256SUMS.txt";
+
+        NSDictionary *matchedAsset = nil;
+        NSString *sumsURL = nil;
+        for (id item in assets) {
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            NSString *n = [item[@"name"] isKindOfClass:[NSString class]] ? item[@"name"] : @"";
+            NSString *u = [item[@"browser_download_url"] isKindOfClass:[NSString class]] ? item[@"browser_download_url"] : @"";
+            if ([n isEqualToString:wantName] && u.length > 0) {
+                matchedAsset = item;
+            } else if ([n isEqualToString:wantSums] && u.length > 0) {
+                sumsURL = u;
+            }
+        }
+        if (!matchedAsset) {
+            finish(nil, [NSString stringWithFormat:@"Bản %@ trên GitHub chưa có tệp %@.", latestTag.length ? latestTag : @"mới nhất", wantName]);
+            return;
+        }
+
+        DOGitHubUpdateInfo *info = [[DOGitHubUpdateInfo alloc] init];
+        info.currentTag = curTag;
+        info.latestTag = latestTag;
+        info.releaseTitle = title;
+        info.releaseNotes = notes;
+        info.assetName = wantName;
+        info.downloadURL = matchedAsset[@"browser_download_url"] ?: @"";
+        info.assetSizeBytes = [matchedAsset[@"size"] longLongValue];
+        info.isNewer = ds_is_tag_newer(latestTag, curTag);
+        info.isTrollStoreAsset = isTroll;
+
+        if (sumsURL.length > 0) {
+            NSURL *su = [NSURL URLWithString:sumsURL];
+            NSURLSessionDataTask *stask = [[NSURLSession sharedSession] dataTaskWithURL:su completionHandler:^(NSData * _Nullable sdata, NSURLResponse * _Nullable sresp, NSError * _Nullable serr) {
+                (void)sresp; (void)serr;
+                if (sdata.length > 0) {
+                    NSString *txt = [[NSString alloc] initWithData:sdata encoding:NSUTF8StringEncoding];
+                    info.expectedSHA256 = ds_extract_sha256_for_filename(txt, wantName);
+                }
+                finish(info, nil);
+            }];
+            [stask resume];
+        } else {
+            finish(info, nil);
+        }
+    }];
+    [task resume];
+}
+
+- (void)installGitHubUpdate:(DOGitHubUpdateInfo *)info
+                 completion:(nullable void (^)(BOOL ok, NSString *message))completion {
+    if (!info || info.downloadURL.length == 0) {
+        if (completion) completion(NO, @"Thiếu thông tin bản cập nhật GitHub.");
+        return;
+    }
+    if (self.isBusy) {
+        if (completion) completion(NO, @"Đang có tác vụ khác đang chạy.");
+        return;
+    }
+
+    if (info.isTrollStoreAsset) {
+        NSString *enc = [info.downloadURL stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+        NSURL *tsURL = [NSURL URLWithString:[NSString stringWithFormat:@"apple-magnifier://install?url=%@", enc ?: @""]];
+        if (tsURL && [[UIApplication sharedApplication] canOpenURL:tsURL]) {
+            [self appendLog:[NSString stringWithFormat:@"[UPDATE] Chuyển %@ sang TrollStore cài trực tiếp.", info.latestTag]];
+            [[UIApplication sharedApplication] openURL:tsURL options:@{} completionHandler:nil];
+            if (completion) completion(YES, [NSString stringWithFormat:@"Đã mở TrollStore để cài %@ (%@).", info.latestTag, info.assetName]);
+            return;
+        }
+        NSURL *webURL = [NSURL URLWithString:info.downloadURL];
+        if (webURL) [[UIApplication sharedApplication] openURL:webURL options:@{} completionHandler:nil];
+        if (completion) completion(YES, @"Đã mở trình duyệt tải gói .tipa mới.");
+        return;
+    }
+
+    if (![self isLoopbackVPNActive]) {
+        self.pendingVPNUpdateInfo = info;
+        [self appendLog:[NSString stringWithFormat:@"[UPDATE] Bật LocalDevVPN trước khi tải & nâng cấp lên %@.", info.latestTag]];
+        [self openLocalDevVPNOrStoreAndPendingRenew:NO];
+        return;
+    }
+
+    self.isBusy = YES;
+    self.lastError = nil;
+    self.progressFraction = 0.03;
+    self.progressStage = [NSString stringWithFormat:@"Đang tải %@ (%@) từ GitHub…", info.assetName, info.latestTag];
+    [self appendLog:[NSString stringWithFormat:@"[UPDATE] Bắt đầu tải %@ (%@) từ GitHub.", info.assetName, info.latestTag]];
+    [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 30.0;
+    cfg.timeoutIntervalForResource = 300.0;
+    NSURLSession *dlSession = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
+
+    __weak typeof(self) weakSelf = self;
+    self.downloadFinishedBlock = ^(NSURL * _Nullable tempFile, NSError * _Nullable err) {
+        [dlSession finishTasksAndInvalidate];
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.activeDownloadTask = nil;
+
+        if (err || !tempFile) {
+            NSString *msg = [NSString stringWithFormat:@"Tải %@ từ GitHub thất bại: %@", info.assetName, err.localizedDescription ?: @"đã hủy"];
+            [strongSelf appendLog:[NSString stringWithFormat:@"[ERR] %@", msg]];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                strongSelf.isBusy = NO;
+                strongSelf.lastError = msg;
+                strongSelf.progressStage = msg;
+                strongSelf.progressFraction = 0.0;
+                [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:strongSelf];
+                if (completion) completion(NO, msg);
+            });
+            return;
+        }
+
+        NSString *dstPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"gh-update-%@.ipa", NSUUID.UUID.UUIDString]];
+        [[NSFileManager defaultManager] removeItemAtPath:dstPath error:nil];
+        NSError *moveErr = nil;
+        if (![[NSFileManager defaultManager] moveItemAtPath:tempFile.path toPath:dstPath error:&moveErr]) {
+            NSString *msg = [NSString stringWithFormat:@"Không lưu được tệp IPA tải về: %@", moveErr.localizedDescription ?: @"?"];
+            [strongSelf appendLog:[NSString stringWithFormat:@"[ERR] %@", msg]];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                strongSelf.isBusy = NO;
+                strongSelf.lastError = msg;
+                strongSelf.progressStage = msg;
+                [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:strongSelf];
+                if (completion) completion(NO, msg);
+            });
+            return;
+        }
+
+        if (info.expectedSHA256.length == 64) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                strongSelf.progressStage = @"Đang kiểm tra toàn vẹn SHA-256 gói tải từ GitHub…";
+                strongSelf.progressFraction = 0.44;
+                [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:strongSelf];
+            });
+            NSString *actual = ds_streaming_sha256_of_file(dstPath);
+            if (!actual || ![actual.lowercaseString isEqualToString:info.expectedSHA256.lowercaseString]) {
+                [[NSFileManager defaultManager] removeItemAtPath:dstPath error:nil];
+                NSString *msg = @"Mã băm SHA-256 không khớp với SHA256SUMS trên GitHub — đã hủy cài đặt để đảm bảo an toàn.";
+                [strongSelf appendLog:[NSString stringWithFormat:@"[ERR] %@ (got=%@ expected=%@)", msg, actual ?: @"nil", info.expectedSHA256]];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    strongSelf.isBusy = NO;
+                    strongSelf.lastError = msg;
+                    strongSelf.progressStage = msg;
+                    strongSelf.progressFraction = 0.0;
+                    [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:strongSelf];
+                    if (completion) completion(NO, msg);
+                });
+                return;
+            }
+            [strongSelf appendLog:[NSString stringWithFormat:@"[UPDATE] Xác thực SHA-256 OK (%@…)", [actual substringToIndex:12]]];
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            strongSelf.progressFraction = 0.48;
+            [strongSelf runRenewWithInteractive:YES
+                                      forceFull:YES
+                                overrideIPAPath:dstPath
+                                  budgetSeconds:300
+                                     completion:completion];
+        });
+    };
+
+    NSMutableURLRequest *dlReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:info.downloadURL]];
+    [dlReq setValue:@"Dopamine-S-Updater/1.0" forHTTPHeaderField:@"User-Agent"];
+    self.activeDownloadTask = [dlSession downloadTaskWithRequest:dlReq];
+    [self.activeDownloadTask resume];
+}
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
+      didWriteData:(int64_t)bytesWritten
+ totalBytesWritten:(int64_t)totalBytesWritten
+totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    (void)session; (void)downloadTask; (void)bytesWritten;
+    if (totalBytesExpectedToWrite > 0) {
+        double pct = (double)totalBytesWritten / (double)totalBytesExpectedToWrite;
+        double mbDone = (double)totalBytesWritten / (1024.0 * 1024.0);
+        double mbTotal = (double)totalBytesExpectedToWrite / (1024.0 * 1024.0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.progressFraction = 0.03 + 0.40 * MIN(1.0, MAX(0.0, pct));
+            self.progressStage = [NSString stringWithFormat:@"Đang tải bản mới từ GitHub… %.1f / %.1f MB (%.0f%%)", mbDone, mbTotal, pct * 100.0];
+            [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+        });
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
+didFinishDownloadingToURL:(NSURL *)location {
+    (void)session; (void)downloadTask;
+    // Move out of ephemeral URLSession temp path synchronously before delegate returns!
+    NSString *heldPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"dl-hold-%@.ipa", NSUUID.UUID.UUIDString]];
+    [[NSFileManager defaultManager] removeItemAtPath:heldPath error:nil];
+    NSError *err = nil;
+    BOOL ok = [[NSFileManager defaultManager] moveItemAtPath:location.path toPath:heldPath error:&err];
+    void (^cb)(NSURL * _Nullable, NSError * _Nullable) = self.downloadFinishedBlock;
+    self.downloadFinishedBlock = nil;
+    if (cb) {
+        cb(ok ? [NSURL fileURLWithPath:heldPath] : nil, ok ? nil : err);
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(nullable NSError *)error {
+    (void)session; (void)task;
+    if (!error) return;
+    void (^cb)(NSURL * _Nullable, NSError * _Nullable) = self.downloadFinishedBlock;
+    self.downloadFinishedBlock = nil;
+    if (cb) {
+        cb(nil, error);
     }
 }
 

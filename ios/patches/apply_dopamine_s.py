@@ -51,11 +51,13 @@ VARIANT_CONFIG = {
 }
 
 
-def patch_info_plist(plist_path: Path, cfg: dict) -> None:
+def patch_info_plist(plist_path: Path, cfg: dict, release_tag: str) -> None:
     with plist_path.open("rb") as f:
         info = plistlib.load(f)
 
     info["CFBundleDisplayName"] = cfg["display_name"]
+    info["DSReleaseTag"] = release_tag
+    info["DSGitHubRepo"] = "hongson117/Dopamine-S"
     # Required for USB HouseArrest `vend_documents` staging of pairing.plist on both Apple ID & .p12;
     # DORenewManager immediately moves staged files into backup-excluded Library/Application Support.
     info["UIFileSharingEnabled"] = True
@@ -69,14 +71,14 @@ def patch_info_plist(plist_path: Path, cfg: dict) -> None:
             "CFBundleURLSchemes": [cfg["url_scheme"]],
         }
     ]
-    info["LSApplicationQueriesSchemes"] = ["localdevvpn", "stosvpn"]
+    info["LSApplicationQueriesSchemes"] = ["localdevvpn", "stosvpn", "apple-magnifier"]
     info["NSLocalNetworkUsageDescription"] = (
         f"{cfg['display_name']} sử dụng kết nối loopback LocalDevVPN (10.7.0.1) để tự gia hạn chứng chỉ hàng ngày trên thiết bị."
     )
 
     with plist_path.open("wb") as f:
         plistlib.dump(info, f, fmt=plistlib.FMT_XML)
-    print(f"[patched] {plist_path}")
+    print(f"[patched] {plist_path} (DSReleaseTag={release_tag})")
 
 
 def patch_pbxproj(pbx_path: Path, cfg: dict) -> None:
@@ -268,6 +270,7 @@ def main() -> int:
     ap.add_argument("--repo-root", required=True, help="Path to Dopamine-S repository root")
     ap.add_argument("--staticlib", required=True, help="Path to built libdopamine_renew.a (aarch64-apple-ios)")
     ap.add_argument("--variant", choices=["rootless", "roothide"], default="rootless", help="Target Dopamine variant")
+    ap.add_argument("--release-tag", default=os.environ.get("DS_RELEASE_TAG", "v3.0.13-s10"), help="Release tag baked into DSReleaseTag")
     args = ap.parse_args()
 
     cfg = VARIANT_CONFIG[args.variant]
@@ -290,7 +293,10 @@ def main() -> int:
     shutil.copy2(staticlib, deps_dir / "libdopamine_renew.a")
     print(f"[copied] libdopamine_renew.a -> {deps_dir}")
 
-    patch_info_plist(dopamine_root / "Application" / "Dopamine" / "Info.plist", cfg)
+    release_tag = (args.release_tag or "v3.0.13-s10").strip()
+    if not release_tag.startswith("v"):
+        release_tag = "v3.0.13-s10"
+    patch_info_plist(dopamine_root / "Application" / "Dopamine" / "Info.plist", cfg, release_tag)
     patch_pbxproj(dopamine_root / "Application" / "Dopamine.xcodeproj" / "project.pbxproj", cfg)
     patch_app_delegates_and_ui(dopamine_root)
     if args.variant == "roothide":

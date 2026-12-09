@@ -278,6 +278,160 @@ pub fn pack_running_bundle_streaming_with_bundle_id(
     }))
 }
 
+/// Validates a downloaded GitHub update `.ipa` and streams it into `output_path` with its root
+/// `Info.plist` `CFBundleIdentifier` aligned to `target_bundle_id` (for seamless in-place upgrade
+/// preserving pairing.plist, credentials, and jailbreak data) and stale signatures stripped.
+pub fn prepare_override_ipa_with_bundle_id(
+    source_ipa: &Path,
+    output_path: &Path,
+    target_bundle_id: &str,
+    expect_roothide: bool,
+) -> Result<Value, String> {
+    if !source_ipa.is_file() {
+        return Err("Không tìm thấy tệp IPA cập nhật đã tải.".into());
+    }
+    if target_bundle_id.trim().is_empty() {
+        return Err("Thiếu Bundle ID đích khi chuẩn bị bản cập nhật.".into());
+    }
+
+    let in_file = std::fs::File::open(source_ipa)
+        .map_err(|e| format!("Không mở được IPA cập nhật: {e}"))?;
+    let mut archive = zip::ZipArchive::new(in_file)
+        .map_err(|e| format!("Tệp IPA cập nhật không phải gói ZIP hợp lệ: {e}"))?;
+
+    let mut app_prefix: Option<String> = None;
+    let mut has_roothide_marker = false;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name();
+        if app_prefix.is_none() && name.starts_with("Payload/") && name.ends_with(".app/Info.plist") {
+            let parts: Vec<&str> = name.split('/').collect();
+            if parts.len() == 3 {
+                app_prefix = Some(format!("{}/{}/", parts[0], parts[1]));
+            }
+        }
+        if name.starts_with("Payload/") && name.ends_with(".app/Dopamine.roothide") {
+            has_roothide_marker = true;
+        }
+    }
+    let Some(app_prefix) = app_prefix else {
+        return Err("IPA tải về không chứa Payload/*.app/Info.plist hợp lệ.".into());
+    };
+    if has_roothide_marker != expect_roothide {
+        return Err(if expect_roothide {
+            "Tệp IPA tải về là bản Rootless (không khớp Dopamine-RH RootHide đang chạy).".into()
+        } else {
+            "Tệp IPA tải về là bản RootHide (không khớp Dopamine-S Rootless đang chạy).".into()
+        });
+    }
+
+    let root_plist_path = format!("{app_prefix}Info.plist");
+    let mut plist_bytes = Vec::new();
+    {
+        let mut entry = archive
+            .by_name(&root_plist_path)
+            .map_err(|e| format!("Không đọc được Info.plist trong IPA cập nhật: {e}"))?;
+        entry.read_to_end(&mut plist_bytes).map_err(|e| e.to_string())?;
+    }
+    let mut dict = plist::from_bytes::<plist::Value>(&plist_bytes)
+        .map_err(|e| format!("Info.plist trong IPA cập nhật bị lỗi: {e}"))?
+        .into_dictionary()
+        .ok_or_else(|| "Info.plist trong IPA cập nhật không đúng định dạng dictionary.".to_string())?;
+
+    let exec = dict
+        .get("CFBundleExecutable")
+        .and_then(|v| v.as_string())
+        .unwrap_or("");
+    if exec != "Dopamine" {
+        return Err(format!(
+            "IPA tải về không phải Dopamine (CFBundleExecutable={exec})."
+        ));
+    }
+
+    let new_ver = dict
+        .get("CFBundleShortVersionString")
+        .and_then(|v| v.as_string())
+        .unwrap_or("3.0.13")
+        .to_string();
+    let new_tag = dict
+        .get("DSReleaseTag")
+        .and_then(|v| v.as_string())
+        .unwrap_or("")
+        .to_string();
+    dict.insert(
+        "CFBundleIdentifier".into(),
+        plist::Value::String(target_bundle_id.to_string()),
+    );
+    dict.insert("UIFileSharingEnabled".into(), plist::Value::Boolean(true));
+    let mut patched_plist = Vec::new();
+    plist::to_writer_xml(&mut patched_plist, &plist::Value::Dictionary(dict))
+        .map_err(|e| format!("Ghi lại Info.plist cho bản cập nhật thất bại: {e}"))?;
+
+    if let Some(parent) = output_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let out_file = std::fs::File::create(output_path)
+        .map_err(|e| format!("Không tạo được tệp IPA cập nhật tạm: {e}"))?;
+    let mut writer = zip::ZipWriter::new(out_file);
+    let mut buf = vec![0u8; 64 * 1024];
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().to_string();
+        if name.contains("/_CodeSignature/")
+            || name.ends_with("/_CodeSignature")
+            || name.ends_with("/embedded.mobileprovision")
+        {
+            continue;
+        }
+        let mode = entry.unix_mode().unwrap_or(if entry.is_dir() { 0o755 } else { 0o644 });
+        if entry.is_dir() {
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored)
+                .unix_permissions(mode);
+            writer.add_directory(name, opts).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if name == root_plist_path {
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .unix_permissions(0o644);
+            writer.start_file(name, opts).map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut writer, &patched_plist).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let method = if is_precompressed(Path::new(&name)) {
+            zip::CompressionMethod::Stored
+        } else {
+            zip::CompressionMethod::Deflated
+        };
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(method)
+            .unix_permissions(mode)
+            .large_file(entry.size() > 0xFFFF_0000);
+        writer.start_file(name, opts).map_err(|e| e.to_string())?;
+        loop {
+            let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            std::io::Write::write_all(&mut writer, &buf[..n]).map_err(|e| e.to_string())?;
+        }
+    }
+
+    writer
+        .finish()
+        .map_err(|e| format!("Hoàn tất đóng gói IPA cập nhật thất bại: {e}"))?;
+
+    Ok(json!({
+        "ok": true,
+        "ipa_path": output_path.to_string_lossy(),
+        "bundle_id": target_bundle_id,
+        "version": new_ver,
+        "release_tag": new_tag,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +526,82 @@ mod tests {
             .by_name("Payload/Dopamine.app/bootstrap-iphoneos-arm64.tar.zst")
             .unwrap();
         assert_eq!(zst.compression(), zip::CompressionMethod::Stored);
+    }
+
+    #[test]
+    fn override_ipa_rewrites_bundle_id_and_rejects_wrong_variant() {
+        let root = std::env::temp_dir().join(format!(
+            "dopamine-s-override-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _guard = TempFileGuard(root.clone());
+        std::fs::create_dir_all(&root).unwrap();
+
+        let src_ipa = root.join("src.ipa");
+        {
+            let f = std::fs::File::create(&src_ipa).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            let mut info = plist::Dictionary::new();
+            info.insert("CFBundleIdentifier".into(), "com.hongson117.dopamines".into());
+            info.insert("CFBundleExecutable".into(), "Dopamine".into());
+            info.insert("CFBundleShortVersionString".into(), "3.0.13".into());
+            info.insert("DSReleaseTag".into(), "v3.0.13-s10".into());
+            let mut buf = Vec::new();
+            plist::to_writer_xml(&mut buf, &plist::Value::Dictionary(info)).unwrap();
+            w.start_file("Payload/Dopamine.app/Info.plist", opts).unwrap();
+            std::io::Write::write_all(&mut w, &buf).unwrap();
+            w.start_file("Payload/Dopamine.app/Dopamine", opts).unwrap();
+            std::io::Write::write_all(&mut w, b"macho").unwrap();
+            w.start_file("Payload/Dopamine.app/_CodeSignature/CodeResources", opts).unwrap();
+            std::io::Write::write_all(&mut w, b"oldsig").unwrap();
+            w.finish().unwrap();
+        }
+
+        // Wrong variant (expect roothide, given rootless) must fail closed
+        let bad_out = root.join("bad.ipa");
+        assert!(prepare_override_ipa_with_bundle_id(
+            &src_ipa,
+            &bad_out,
+            "com.hongson117.dopamines-roothide.TEAM123456",
+            true
+        )
+        .is_err());
+
+        // Matching variant succeeds, rewrites bundle ID, strips _CodeSignature
+        let ok_out = root.join("ok.ipa");
+        let res = prepare_override_ipa_with_bundle_id(
+            &src_ipa,
+            &ok_out,
+            "com.hongson117.dopamines.BSV5CJQF89",
+            false,
+        )
+        .unwrap();
+        assert_eq!(res["bundle_id"], "com.hongson117.dopamines.BSV5CJQF89");
+        assert_eq!(res["release_tag"], "v3.0.13-s10");
+
+        let mut arch = zip::ZipArchive::new(std::fs::File::open(&ok_out).unwrap()).unwrap();
+        assert!(arch.by_name("Payload/Dopamine.app/_CodeSignature/CodeResources").is_err());
+        let mut plist_raw = Vec::new();
+        arch.by_name("Payload/Dopamine.app/Info.plist")
+            .unwrap()
+            .read_to_end(&mut plist_raw)
+            .unwrap();
+        let parsed = plist::from_bytes::<plist::Value>(&plist_raw)
+            .unwrap()
+            .into_dictionary()
+            .unwrap();
+        assert_eq!(
+            parsed.get("CFBundleIdentifier").and_then(|v| v.as_string()),
+            Some("com.hongson117.dopamines.BSV5CJQF89")
+        );
+        assert_eq!(
+            parsed.get("UIFileSharingEnabled").and_then(|v| v.as_boolean()),
+            Some(true)
+        );
     }
 }

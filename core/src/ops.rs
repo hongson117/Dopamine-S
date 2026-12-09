@@ -29,16 +29,19 @@ use crate::owner_setup::{
 };
 use crate::self_refresh::{
     default_base_bundle_id_for_app, installed_team_from_app_optional,
-    pack_running_bundle_streaming_with_bundle_id, select_team_or_migrate, TempFileGuard,
+    pack_running_bundle_streaming_with_bundle_id, prepare_override_ipa_with_bundle_id,
+    select_team_or_migrate, TempFileGuard,
 };
 
 const MACHINE_NAME: &str = "Dopamine-S";
 
+/// Live-verified default Anisette v3 failover list (all 5 verified HTTP 200 on /v3/client_info).
 const DEFAULT_ANISETTE: &[&str] = &[
-    "https://ani.jkcoxson.com",
+    "https://ani.iloader.app",
+    "https://anisette.lillq.me",
     "https://mac-ani.jkcoxson.com",
+    "https://ani.jkcoxson.com",
     "https://ani.npeg.us",
-    "https://ani.sidestore.io",
 ];
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -178,9 +181,19 @@ async fn login_apple_account(
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let custom_anisette = s(req, "anisette_url").trim().to_string();
+    let root = storage_dir(req);
+    let anisette_root = root.join("anisette");
+    let sticky_path = anisette_root.join("last_good_url.txt");
+    let sticky = std::fs::read_to_string(&sticky_path)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| DEFAULT_ANISETTE.iter().any(|u| *u == v.as_str()));
+
     let mut urls: Vec<String> = Vec::new();
     if !custom_anisette.is_empty() {
-        urls.push(custom_anisette);
+        urls.push(custom_anisette.trim_end_matches('/').to_string());
+    } else if let Some(ref good) = sticky {
+        urls.push(good.clone());
     }
     for u in DEFAULT_ANISETTE {
         if !urls.iter().any(|x| x == u) {
@@ -188,75 +201,102 @@ async fn login_apple_account(
         }
     }
 
-    let root = storage_dir(req);
     let mut last_err = String::new();
     for url in &urls {
         op_ctx.check_safe_point(Duration::from_secs(4))?;
-        let dir = root
-            .join("anisette")
-            .join(url.trim_start_matches("https://").replace(['/', ':'], "_"));
+        let dir = anisette_root.join(
+            url.trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .replace(['/', ':'], "_"),
+        );
         let _ = std::fs::create_dir_all(&dir);
-        let provider = match RemoteV3AnisetteProvider::new(url, Box::new(FsStorage::new(dir)), "0".into()) {
-            Ok(p) => p,
-            Err(e) => {
-                last_err = format!("{e}");
-                continue;
-            }
-        };
+        let state_file = dir.join(isideload::anisette::remote_v3::ANISETTE_STATE_KEY);
 
-        let ui_cb = ui;
-        let tfa_cb = move |params: TwoFactorCallbackParams| async move {
-            if !interactive {
-                return Ok::<_, Report>(TwoFactorCallbackResponse::Abort);
-            }
-            let answer = ui_cb
-                .ask(json!({
-                    "kind": "2fa",
-                    "last_error": params.last_error,
-                }))
-                .await;
-            let Some(code) = answer else {
-                return Ok(TwoFactorCallbackResponse::Abort);
-            };
-            if code.is_empty() {
-                return Ok(TwoFactorCallbackResponse::Abort);
-            }
-            if code.eq_ignore_ascii_case("sms") {
-                let num_id = params
-                    .selected_number_id
-                    .or_else(|| params.numbers.first().map(|n| n.id))
-                    .unwrap_or(1);
-                return Ok(TwoFactorCallbackResponse::SendSms(num_id));
-            }
-            Ok(TwoFactorCallbackResponse::SubmitCode(code))
-        };
-
-        ui.progress("Đang xác thực Apple ID…", Some(0.10));
-        let login_res = op_ctx
-            .run_bounded(async {
-                AppleAccount::builder(&email)
-                    .anisette_provider(provider)
-                    .login(&password, tfa_cb)
-                    .await
-                    .map_err(|e| OpError::classify(explain("Đăng nhập Apple ID thất bại", &e)))
-            })
-            .await;
-
-        match login_res {
-            Ok(acc) => return Ok(acc),
-            Err(e) => {
-                let lower = e.message.to_lowercase();
-                if lower.contains("-22406")
-                    || lower.contains("password")
-                    || lower.contains("locked")
-                    || lower.contains("abort")
-                    || lower.contains("2fa")
-                    || e.code == "cancelled"
-                    || e.code == "deadline_exceeded"
-                {
-                    return Err(e);
+        for attempt in 0..2 {
+            let had_cached_state = state_file.is_file();
+            let provider = match RemoteV3AnisetteProvider::new(
+                url,
+                Box::new(FsStorage::new(dir.clone())),
+                "0".into(),
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    last_err = format!("{e} [{url}]");
+                    break;
                 }
-                last_err = e.message;
+            };
+
+            let ui_cb = ui;
+            let tfa_cb = move |params: TwoFactorCallbackParams| async move {
+                if !interactive {
+                    return Ok::<_, Report>(TwoFactorCallbackResponse::Abort);
+                }
+                let answer = ui_cb
+                    .ask(json!({
+                        "kind": "2fa",
+                        "last_error": params.last_error,
+                    }))
+                    .await;
+                let Some(code) = answer else {
+                    return Ok(TwoFactorCallbackResponse::Abort);
+                };
+                if code.is_empty() {
+                    return Ok(TwoFactorCallbackResponse::Abort);
+                }
+                if code.eq_ignore_ascii_case("sms") {
+                    let num_id = params
+                        .selected_number_id
+                        .or_else(|| params.numbers.first().map(|n| n.id))
+                        .unwrap_or(1);
+                    return Ok(TwoFactorCallbackResponse::SendSms(num_id));
+                }
+                Ok(TwoFactorCallbackResponse::SubmitCode(code))
+            };
+
+            ui.progress(&format!("Đang xác thực Apple ID qua {url}…"), Some(0.10));
+            let login_res = op_ctx
+                .run_bounded(async {
+                    AppleAccount::builder(&email)
+                        .anisette_provider(provider)
+                        .login(&password, tfa_cb)
+                        .await
+                        .map_err(|e| OpError::classify(explain("Đăng nhập Apple ID thất bại", &e)))
+                })
+                .await;
+
+            match login_res {
+                Ok(acc) => {
+                    if DEFAULT_ANISETTE.iter().any(|u| *u == url.as_str()) {
+                        let _ = std::fs::create_dir_all(&anisette_root);
+                        let _ = std::fs::write(&sticky_path, url);
+                    }
+                    ui.diagnostic(&format!("Đăng nhập Apple ID thành công qua {url}"));
+                    return Ok(acc);
+                }
+                Err(e) => {
+                    let lower = e.message.to_lowercase();
+                    if lower.contains("-22406")
+                        || lower.contains("password")
+                        || lower.contains("locked")
+                        || lower.contains("abort")
+                        || lower.contains("2fa")
+                        || e.code == "cancelled"
+                        || e.code == "deadline_exceeded"
+                    {
+                        return Err(e);
+                    }
+                    if attempt == 0 && had_cached_state {
+                        let _ = std::fs::remove_file(&state_file);
+                        ui.diagnostic(&format!(
+                            "Làm mới phiên ani_state cũ trên {url} ({})",
+                            e.message
+                        ));
+                        continue;
+                    }
+                    ui.diagnostic(&format!("Anisette {url} lỗi: {}", e.message));
+                    last_err = format!("{} [{url}]", e.message);
+                    break;
+                }
             }
         }
     }
@@ -741,9 +781,18 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         None
     };
 
-    // Fast 2-second misagent profile refresh first when staying on the same Team ID.
+    let override_ipa_raw = s(req, "override_ipa_path").trim().to_string();
+    let override_ipa_path = if override_ipa_raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(&override_ipa_raw))
+    };
+
+    // Fast 2-second misagent profile refresh first when staying on the same Team ID (skipped on GitHub IPA upgrade).
     let mut fast_fallback_reason: Option<String> = None;
-    if migrating_team {
+    if override_ipa_path.is_some() {
+        ui.diagnostic("Đang nâng cấp từ tệp IPA tải từ GitHub (bỏ qua nhánh misagent nhanh).");
+    } else if migrating_team {
         let old_label = expected_team.as_deref().unwrap_or("(không có / Enterprise)");
         let reason = format!(
             "Chuyển từ chứng chỉ/Team cũ ({old_label}) sang Apple ID miễn phí (Team {}) — tự ký bản 1-slot riêng và chuyển giao file ghép nối + khóa ký.",
@@ -802,8 +851,20 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         } else {
             None
         };
-        pack_running_bundle_streaming_with_bundle_id(&app_dir, &tmp_ipa, override_base_id)
-            .map_err(OpError::invalid_package)?;
+        if let Some(ref gh_ipa) = override_ipa_path {
+            let expect_rh = app_dir.join("Dopamine.roothide").exists();
+            let target_bid = if migrating_team {
+                default_base_bundle_id_for_app(&app_dir).to_string()
+            } else {
+                running_bundle_id.clone()
+            };
+            ui.progress("Đang chuẩn bị gói IPA mới tải từ GitHub…", Some(0.34));
+            prepare_override_ipa_with_bundle_id(gh_ipa, &tmp_ipa, &target_bid, expect_rh)
+                .map_err(OpError::invalid_package)?;
+        } else {
+            pack_running_bundle_streaming_with_bundle_id(&app_dir, &tmp_ipa, override_base_id)
+                .map_err(OpError::invalid_package)?;
+        }
 
         ui.progress("Đang ký lại Dopamine-S & 9 exploit frameworks…", Some(0.42));
         let progress_cb = move |f: f32| async move {

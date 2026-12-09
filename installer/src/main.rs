@@ -45,10 +45,11 @@ use x509_cert::der::Decode;
 
 const MACHINE_NAME: &str = "Dopamine-S";
 const ANISETTE: &[&str] = &[
-    "https://ani.jkcoxson.com",
+    "https://ani.iloader.app",
+    "https://anisette.lillq.me",
     "https://mac-ani.jkcoxson.com",
+    "https://ani.jkcoxson.com",
     "https://ani.npeg.us",
-    "https://ani.sidestore.io",
 ];
 
 fn prompt(msg: &str) -> String {
@@ -406,52 +407,79 @@ async fn ensure_developer_mode(
 }
 
 async fn login_apple(storage: &Path, email: &str, password: &str) -> Result<AppleAccount, String> {
+    let mut urls: Vec<String> = Vec::new();
+    if let Ok(custom) = std::env::var("ISL_ANISETTE_URL") {
+        let t = custom.trim();
+        if !t.is_empty() {
+            urls.push(t.trim_end_matches('/').to_string());
+        }
+    }
+    for &u in ANISETTE {
+        if !urls.iter().any(|x| x == u) {
+            urls.push(u.to_string());
+        }
+    }
     let mut last = String::new();
-    for &url in ANISETTE {
-        let dir = storage
-            .join("anisette")
-            .join(url.trim_start_matches("https://").replace(['/', ':'], "_"));
+    for url in &urls {
+        let dir = storage.join("anisette").join(
+            url.trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .replace(['/', ':'], "_"),
+        );
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let provider = match RemoteV3AnisetteProvider::new(url, Box::new(FsStorage::new(dir)), "0".into()) {
-            Ok(p) => p,
-            Err(e) => {
-                last = e.to_string();
-                continue;
-            }
-        };
-        let cb = |params: TwoFactorCallbackParams| async move {
-            if let Some(e) = params.last_error {
-                eprintln!("{}: {e}", tr("Mã trước bị từ chối", "Previous code rejected"));
-            }
-            let code = prompt(tr(
-                "Nhập mã 2FA 6 số (hoặc gõ sms để gửi SMS; Enter để hủy): ",
-                "Enter 6-digit 2FA code (or type sms for SMS; Enter to cancel): ",
-            ));
-            Ok::<_, Report>(match code.as_str() {
-                "" => TwoFactorCallbackResponse::Abort,
-                "sms" => TwoFactorCallbackResponse::SendSms(
-                    params
-                        .selected_number_id
-                        .or(params.numbers.first().map(|n| n.id))
-                        .unwrap_or(1),
-                ),
-                _ => TwoFactorCallbackResponse::SubmitCode(code),
-            })
-        };
-        println!("{} {url}…", tr("Đang xác thực Apple ID qua", "Authenticating Apple ID via"));
-        match AppleAccount::builder(email)
-            .anisette_provider(provider)
-            .login(password, cb)
-            .await
-        {
-            Ok(acc) => return Ok(acc),
-            Err(e) => {
-                last = e.to_string();
-                let lower = last.to_lowercase();
-                if ["-22406", "abort", "2fa", "password", "locked"]
-                    .iter()
-                    .any(|n| lower.contains(n))
-                {
+        let state_file = dir.join(isideload::anisette::remote_v3::ANISETTE_STATE_KEY);
+        for attempt in 0..2 {
+            let had_cached_state = state_file.is_file();
+            let provider = match RemoteV3AnisetteProvider::new(
+                url.as_str(),
+                Box::new(FsStorage::new(dir.clone())),
+                "0".into(),
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    last = format!("{e} [{url}]");
+                    break;
+                }
+            };
+            let cb = |params: TwoFactorCallbackParams| async move {
+                if let Some(e) = params.last_error {
+                    eprintln!("{}: {e}", tr("Mã trước bị từ chối", "Previous code rejected"));
+                }
+                let code = prompt(tr(
+                    "Nhập mã 2FA 6 số (hoặc gõ sms để gửi SMS; Enter để hủy): ",
+                    "Enter 6-digit 2FA code (or type sms for SMS; Enter to cancel): ",
+                ));
+                Ok::<_, Report>(match code.as_str() {
+                    "" => TwoFactorCallbackResponse::Abort,
+                    "sms" => TwoFactorCallbackResponse::SendSms(
+                        params
+                            .selected_number_id
+                            .or(params.numbers.first().map(|n| n.id))
+                            .unwrap_or(1),
+                    ),
+                    _ => TwoFactorCallbackResponse::SubmitCode(code),
+                })
+            };
+            println!("{} {url}…", tr("Đang xác thực Apple ID qua", "Authenticating Apple ID via"));
+            match AppleAccount::builder(email)
+                .anisette_provider(provider)
+                .login(password, cb)
+                .await
+            {
+                Ok(acc) => return Ok(acc),
+                Err(e) => {
+                    last = format!("{e} [{url}]");
+                    let lower = last.to_lowercase();
+                    if ["-22406", "abort", "2fa", "password", "locked"]
+                        .iter()
+                        .any(|n| lower.contains(n))
+                    {
+                        return Err(last);
+                    }
+                    if attempt == 0 && had_cached_state {
+                        let _ = std::fs::remove_file(&state_file);
+                        continue;
+                    }
                     break;
                 }
             }
