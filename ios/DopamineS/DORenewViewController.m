@@ -17,6 +17,7 @@
 @property (nonatomic, strong) UIButton *renewNowButton;
 @property (nonatomic, strong) UIButton *fullResignButton;
 @property (nonatomic, strong) UIButton *vpnButton;
+@property (nonatomic, strong) UIButton *singBoxImportButton;
 @property (nonatomic, strong) UISwitch *dailySwitch;
 @property (nonatomic, strong) UILabel *updateStatusLabel;
 @property (nonatomic, strong) UIButton *checkUpdateButton;
@@ -240,9 +241,12 @@
     self.pairingStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
     self.pairingStatusLabel.numberOfLines = 0;
 
-    self.vpnButton = [self makeButtonWithTitle:@"Bật LocalDevVPN (10.7.0.1)"
+    self.vpnButton = [self makeButtonWithTitle:@"Mở sing-box MT / LocalDevVPN (10.7.0.1)"
                                          color:[UIColor colorWithRed:0.15 green:0.46 blue:0.86 alpha:1.0]
                                         action:@selector(didTapVPNButton)];
+    self.singBoxImportButton = [self makeButtonWithTitle:@"Nạp cấu hình Loopback 1 chạm vào sing-box MT"
+                                                   color:[UIColor colorWithRed:0.20 green:0.55 blue:0.48 alpha:1.0]
+                                                  action:@selector(didTapSingBoxImport)];
     UIButton *probeBtn = [self makeButtonWithTitle:@"Kiểm tra kết nối 10.7.0.1"
                                              color:[UIColor colorWithWhite:1.0 alpha:0.13]
                                             action:@selector(didTapProbe)];
@@ -252,6 +256,7 @@
     [vpnInner addArrangedSubview:self.vpnStatusLabel];
     [vpnInner addArrangedSubview:self.pairingStatusLabel];
     [vpnInner addArrangedSubview:self.vpnButton];
+    [vpnInner addArrangedSubview:self.singBoxImportButton];
     [vpnInner addArrangedSubview:probeBtn];
     [vpnInner addArrangedSubview:importPairBtn];
     [self.stackView addArrangedSubview:vpnCard];
@@ -386,20 +391,33 @@
                                      lastRenewLine];
 
     BOOL vpnUp = [mgr isLoopbackVPNActive];
+    BOOL hasLocalDev = [mgr isLocalDevVPNInstalled];
+    BOOL hasSingBox = [mgr isSingBoxInstalled];
     self.vpnStatusLabel.text = vpnUp
-        ? @"LocalDevVPN (10.7.0.1): ĐANG BẬT ✓"
-        : @"LocalDevVPN (10.7.0.1): CHƯA BẬT";
+        ? [NSString stringWithFormat:@"%@ (10.7.0.1): ĐANG BẬT ✓", mgr.activeLoopbackProviderName]
+        : [NSString stringWithFormat:@"%@ (10.7.0.1): CHƯA BẬT", mgr.activeLoopbackProviderName];
     self.vpnStatusLabel.textColor = vpnUp
         ? [UIColor colorWithRed:0.30 green:0.88 blue:0.56 alpha:1.0]
         : [UIColor systemOrangeColor];
     self.pairingStatusLabel.text = [NSString stringWithFormat:@"Ghép nối: %@", mgr.pairingModeLabel];
 
-    NSString *vpnTitle = [mgr isLocalDevVPNInstalled]
-        ? (vpnUp ? @"Mở lại LocalDevVPN" : @"Bật LocalDevVPN (10.7.0.1)")
-        : @"Tải LocalDevVPN trên App Store (iOS 14+)";
+    NSString *vpnTitle = nil;
+    if (hasLocalDev) {
+        vpnTitle = vpnUp ? @"Mở lại LocalDevVPN" : @"Bật LocalDevVPN (10.7.0.1)";
+    } else if (hasSingBox) {
+        vpnTitle = vpnUp ? @"Mở lại sing-box MT" : @"Mở sing-box MT bật VPN (10.7.0.1)";
+    } else {
+        vpnTitle = @"Tải sing-box MT miễn phí (App Store · iOS 15+)";
+    }
     UIButtonConfiguration *vpnCfg = [self.vpnButton.configuration copy];
     vpnCfg.title = vpnTitle;
     self.vpnButton.configuration = vpnCfg;
+
+    UIButtonConfiguration *sbCfg = [self.singBoxImportButton.configuration copy];
+    sbCfg.title = hasSingBox
+        ? @"Nạp cấu hình Loopback 1 chạm vào sing-box MT"
+        : @"Tải sing-box MT (App Store · thay LocalDevVPN)";
+    self.singBoxImportButton.configuration = sbCfg;
 
     self.dailySwitch.on = mgr.dailyAutoRenewEnabled;
     if (mgr.savedAppleID.length > 0 && mgr.hasSavedPassword) {
@@ -422,7 +440,7 @@
     } else {
         self.progressLabel.text = mgr.lastError.length > 0
             ? [NSString stringWithFormat:@"Lỗi gần nhất: %@", mgr.lastError]
-            : (mgr.lastSuccessSummary ?: @"Sẵn sàng gia hạn nhanh (~2 giây) hoặc ký lại đầy đủ qua LocalDevVPN.");
+            : (mgr.lastSuccessSummary ?: @"Sẵn sàng gia hạn nhanh (~2 giây) hoặc ký lại đầy đủ qua sing-box MT / LocalDevVPN.");
         UIButtonConfiguration *rCfg = [self.renewNowButton.configuration copy];
         rCfg.title = @"Gia hạn ngay (+7 ngày)";
         rCfg.baseBackgroundColor = [UIColor colorWithRed:0.13 green:0.65 blue:0.45 alpha:1.0];
@@ -467,6 +485,10 @@
 
 - (void)didTapVPNButton {
     [[DORenewManager sharedManager] openLocalDevVPNOrStoreAndPendingRenew:NO];
+}
+
+- (void)didTapSingBoxImport {
+    [[DORenewManager sharedManager] openSingBoxImportProfile];
 }
 
 - (void)didTapProbe {
@@ -590,13 +612,16 @@
     DORenewManager *mgr = [DORenewManager sharedManager];
     NSString *scheme = mgr.urlScheme;
     NSString *guide = [NSString stringWithFormat:
-        @"Để iPhone/iPad tự gia hạn mỗi ngày ổn định nhất (cả iOS 15–16 lẫn iOS 17–26):\n\n"
-        @"1. Mở app Phím tắt (Shortcuts) → Tự động hóa → dấu (+) → Thời gian trong ngày (hoặc Khi kết nối nguồn sạc).\n"
-        @"   • iOS 15–16: TẮT \"Hỏi trước khi chạy\" (Ask Before Running).\n"
-        @"   • iOS 17–26: chọn \"Chạy ngay lập tức\" (Run Immediately).\n"
-        @"2. Thêm tác vụ: Mở URL (Open URLs) → nhập: localdevvpn://enable?scheme=%@\n"
-        @"3. Chờ 3 giây (Wait 3 seconds) → thêm tác vụ Mở URL: %@://refresh\n\n"
-        @"Khi chạy, %@ tự bật LocalDevVPN, gia hạn nhanh 7 ngày trong ~2 giây qua misagent và thông báo kết quả.",
+        @"Hướng dẫn tự gia hạn hàng ngày ổn định nhất (iOS 15–26) dùng sing-box MT (thay thế LocalDevVPN trên App Store):\n\n"
+        @"Bước 1 (Làm 1 lần): Tải \"sing-box MT\" miễn phí trên App Store (iOS 15+), sau đó quay lại đây bấm nút \"Nạp cấu hình Loopback 1 chạm vào sing-box MT\" → bấm Tạo (Create) trong sing-box MT. Cấu hình chỉ định tuyến 10.7.0.1, không đụng DNS hay mạng Wi-Fi/4G.\n\n"
+        @"Bước 2 (Tự động hóa Phím tắt):\n"
+        @"1. Mở Phím tắt (Shortcuts) → Tự động hóa → (+) → Thời gian trong ngày (hoặc Khi cắm sạc).\n"
+        @"   • iOS 15–16: TẮT \"Hỏi trước khi chạy\".\n"
+        @"   • iOS 17–26: chọn \"Chạy ngay lập tức\".\n"
+        @"2. Thêm tác vụ: Start sing-box → chọn profile \"Dopamine-S Loopback\" (nếu máy còn cài LocalDevVPN cũ thì dùng Mở URL: localdevvpn://enable?scheme=%@).\n"
+        @"3. Chờ 2 giây (Wait 2 seconds) → thêm Mở URL: %@://refresh\n"
+        @"4. (Tùy chọn) Chờ 8 giây → thêm tác vụ: Stop sing-box.\n\n"
+        @"Khi chạy, %@ tự gia hạn nhanh 7 ngày trong ~2 giây qua misagent và gửi thông báo kết quả.",
         scheme, scheme, mgr.appDisplayTitle];
     [self showAlertTitle:@"Tự động hóa hàng ngày" message:guide];
 }

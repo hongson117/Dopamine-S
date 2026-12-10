@@ -66,10 +66,13 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 /// Read current embedded profile + last fast-renewed expiry.
 - (DORenewProfileStatus *)currentProfileStatus;
 
-/// Loopback VPN (10.7.0.1 via LocalDevVPN / StosVPN) helpers.
+/// Loopback VPN (10.7.0.1 via sing-box MT / LocalDevVPN / StosVPN) helpers.
 - (BOOL)isLoopbackVPNActive;
 - (BOOL)isLocalDevVPNInstalled;
+- (BOOL)isSingBoxInstalled;
+- (NSString *)activeLoopbackProviderName;
 - (void)openLocalDevVPNOrStoreAndPendingRenew:(BOOL)triggerRenewOnReturn;
+- (void)openSingBoxImportProfile;
 
 /// Save / clear Apple ID credentials in independent Dopamine-S Keychain.
 - (void)saveAppleID:(NSString *)appleID password:(NSString *)password;

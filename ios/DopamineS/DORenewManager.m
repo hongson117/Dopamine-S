@@ -6,6 +6,8 @@
 #import <Security/Security.h>
 #import <UserNotifications/UserNotifications.h>
 #import <arpa/inet.h>
+#import <errno.h>
+#import <fcntl.h>
 #import <ifaddrs.h>
 #import <netdb.h>
 #import <net/if.h>
@@ -44,7 +46,8 @@ static NSString *ds_url_scheme(void) {
 static NSString *ds_storage_folder_name(void) {
     return ds_is_roothide_bundle() ? @"Dopamine-S-Roothide" : @"Dopamine-S";
 }
-static NSString *const kDSLocalDevVPNStoreURL   = @"https://apps.apple.com/app/id6755608044";
+static NSString *const kDSSingBoxStoreURL       = @"https://apps.apple.com/app/id6785326793";
+static NSString *const kDSSingBoxProfileRawURL  = @"https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/dopamine-s-loopback.json";
 
 static NSString *const kPrefAutoRenewEnabled    = @"ds_daily_auto_renew_enabled";
 static NSString *const kPrefAppleID             = @"ds_saved_apple_id";
@@ -56,7 +59,7 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
 static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
 static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
-static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s11";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s12";
 
 @implementation DORenewProfileStatus
 @end
@@ -431,8 +434,10 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
         } else {
             [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng VPN 10.7.0.1 đang tắt (đã thử mở VPN gần đây, chờ bật thủ công).", dueReason ?: @"hàng ngày"]];
         }
+    } else if ([self isSingBoxInstalled]) {
+        [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng VPN 10.7.0.1 đang tắt — hãy bật sing-box MT (hoặc tạo Tự động hóa Phím tắt Start sing-box).", dueReason ?: @"hàng ngày"]];
     } else {
-        [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng chưa cài LocalDevVPN.", dueReason ?: @"hàng ngày"]];
+        [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng chưa cài sing-box MT hoặc LocalDevVPN.", dueReason ?: @"hàng ngày"]];
     }
 }
 
@@ -520,8 +525,8 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 
     if (!vpnUp) {
         if (st.hasProfile && st.remainingDays <= 4.0) {
-            [self postLocalNotificationWithTitle:[NSString stringWithFormat:@"Cần bật LocalDevVPN để gia hạn %@", self.appDisplayTitle]
-                                            body:[NSString stringWithFormat:@"%@ còn %.1f ngày. Mở %@ (sẽ tự bật LocalDevVPN & gia hạn 7 ngày).", self.appDisplayTitle, st.remainingDays, self.appDisplayTitle]];
+            [self postLocalNotificationWithTitle:[NSString stringWithFormat:@"Cần bật VPN 10.7.0.1 để gia hạn %@", self.appDisplayTitle]
+                                            body:[NSString stringWithFormat:@"%@ còn %.1f ngày. Mở sing-box MT (hoặc LocalDevVPN) rồi mở %@ để gia hạn 7 ngày.", self.appDisplayTitle, st.remainingDays, self.appDisplayTitle]];
         }
         [task setTaskCompletedWithSuccess:YES];
         return;
@@ -696,12 +701,65 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     return YES;
 }
 
-#pragma mark - Loopback VPN (LocalDevVPN / StosVPN)
+#pragma mark - Loopback VPN (sing-box MT / LocalDevVPN / StosVPN)
+
+/// Fast 60ms non-blocking TCP probe to 10.7.0.1:62078 used only when a non-10.7.x utun
+/// (e.g., user's custom sing-box profile on 172.18.0.1/30 or 172.19.0.1/30 with loopback_address=["10.7.0.1"])
+/// is active. Local loopback either connects (iOS 15-16 lockdownd) or returns immediate ECONNREFUSED (iOS 17-26).
+static BOOL ds_probe_tcp_loopback_fast(void) {
+    static NSTimeInterval sLastProbeTime = 0;
+    static BOOL sLastProbeResult = NO;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if ((now - sLastProbeTime) < 2.0) {
+        return sLastProbeResult;
+    }
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(62078);
+    inet_pton(AF_INET, "10.7.0.1", &addr.sin_addr);
+
+    BOOL ok = NO;
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc == 0) {
+        ok = YES;
+    } else if (errno == ECONNREFUSED) {
+        ok = YES;
+    } else if (errno == EINPROGRESS) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int prc = poll(&pfd, 1, 60);
+        if (prc > 0) {
+            int so_err = 0;
+            socklen_t slen = sizeof(so_err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0) {
+                if (so_err == 0 || so_err == ECONNREFUSED) {
+                    ok = YES;
+                }
+            }
+        }
+    }
+    close(fd);
+    sLastProbeTime = now;
+    sLastProbeResult = ok;
+    return ok;
+}
 
 - (BOOL)isLoopbackVPNActive {
     struct ifaddrs *head = NULL;
     if (getifaddrs(&head) != 0 || !head) return NO;
-    BOOL found = NO;
+    BOOL foundDirect107 = NO;
+    BOOL hasOtherIPv4Utun = NO;
     for (struct ifaddrs *cur = head; cur != NULL; cur = cur->ifa_next) {
         if (!cur->ifa_name || strncmp(cur->ifa_name, "utun", 4) != 0) continue;
         if (!cur->ifa_addr || cur->ifa_addr->sa_family != AF_INET) continue;
@@ -709,13 +767,18 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
         char host[NI_MAXHOST] = {0};
         if (getnameinfo(cur->ifa_addr, cur->ifa_addr->sa_len, host, sizeof(host), NULL, 0, NI_NUMERICHOST) == 0) {
             if (strncmp(host, "10.7.", 5) == 0) {
-                found = YES;
+                foundDirect107 = YES;
                 break;
+            }
+            if (strncmp(host, "127.", 4) != 0 && host[0] != '\0') {
+                hasOtherIPv4Utun = YES;
             }
         }
     }
     freeifaddrs(head);
-    return found;
+    if (foundDirect107) return YES;
+    if (hasOtherIPv4Utun) return ds_probe_tcp_loopback_fast();
+    return NO;
 }
 
 - (BOOL)isLocalDevVPNInstalled {
@@ -723,13 +786,56 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     return u ? [[UIApplication sharedApplication] canOpenURL:u] : NO;
 }
 
+- (BOOL)isSingBoxInstalled {
+    NSURL *u = [NSURL URLWithString:@"sing-box://"];
+    return u ? [[UIApplication sharedApplication] canOpenURL:u] : NO;
+}
+
+- (NSString *)activeLoopbackProviderName {
+    if ([self isLocalDevVPNInstalled] && [self isSingBoxInstalled]) {
+        return @"sing-box MT / LocalDevVPN";
+    }
+    if ([self isSingBoxInstalled]) {
+        return @"sing-box MT";
+    }
+    if ([self isLocalDevVPNInstalled]) {
+        return @"LocalDevVPN";
+    }
+    return @"VPN Loopback (10.7.0.1)";
+}
+
+- (void)openSingBoxImportProfile {
+    if (![self isSingBoxInstalled]) {
+        NSURL *storeURL = [NSURL URLWithString:kDSSingBoxStoreURL];
+        if (storeURL) {
+            [[UIApplication sharedApplication] openURL:storeURL options:@{} completionHandler:nil];
+        }
+        return;
+    }
+    NSCharacterSet *allowed = [NSCharacterSet URLQueryAllowedCharacterSet];
+    NSMutableCharacterSet *strict = [allowed mutableCopy];
+    [strict removeCharactersInString:@":/?#[]@!$&'()*+,;="];
+    NSString *encURL = [kDSSingBoxProfileRawURL stringByAddingPercentEncodingWithAllowedCharacters:strict] ?: kDSSingBoxProfileRawURL;
+    NSString *deepLink = [NSString stringWithFormat:@"sing-box://import-remote-profile?url=%@#Dopamine-S%%20Loopback", encURL];
+    NSURL *target = [NSURL URLWithString:deepLink];
+    if (target) {
+        [self appendLog:@"[VPN] Mở sing-box MT nạp cấu hình Loopback 10.7.0.1."];
+        [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:nil];
+    }
+}
+
 - (void)openLocalDevVPNOrStoreAndPendingRenew:(BOOL)triggerRenewOnReturn {
     if (triggerRenewOnReturn) {
         [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kPrefPendingVPNRenew];
     }
-    NSURL *target = [self isLocalDevVPNInstalled]
-        ? [NSURL URLWithString:[NSString stringWithFormat:@"localdevvpn://enable?scheme=%@", ds_url_scheme()]]
-        : [NSURL URLWithString:kDSLocalDevVPNStoreURL];
+    NSURL *target = nil;
+    if ([self isLocalDevVPNInstalled]) {
+        target = [NSURL URLWithString:[NSString stringWithFormat:@"localdevvpn://enable?scheme=%@", ds_url_scheme()]];
+    } else if ([self isSingBoxInstalled]) {
+        target = [NSURL URLWithString:@"sing-box://"];
+    } else {
+        target = [NSURL URLWithString:kDSSingBoxStoreURL];
+    }
     if (target) {
         [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:nil];
     }
