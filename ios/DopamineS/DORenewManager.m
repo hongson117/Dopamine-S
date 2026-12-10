@@ -46,7 +46,8 @@ static NSString *ds_url_scheme(void) {
 static NSString *ds_storage_folder_name(void) {
     return ds_is_roothide_bundle() ? @"Dopamine-S-Roothide" : @"Dopamine-S";
 }
-static NSString *const kDSSingBoxStoreURL       = @"https://apps.apple.com/app/id6785326793";
+static NSString *const kDSKaringStoreURL        = @"https://apps.apple.com/app/id6472431552";
+static NSString *const kDSKaringProfileRawURL   = @"https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/karing-dopamine-s-direct.yaml";
 static NSString *const kDSSingBoxProfileRawURL  = @"https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/dopamine-s-loopback.json";
 
 static NSString *const kPrefAutoRenewEnabled    = @"ds_daily_auto_renew_enabled";
@@ -59,7 +60,7 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
 static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
 static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
-static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s12";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s13";
 
 @implementation DORenewProfileStatus
 @end
@@ -423,21 +424,21 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     if ([self isLoopbackVPNActive]) {
         [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) + VPN 10.7.0.1 sẵn sàng → tự gia hạn.", dueReason ?: @"hàng ngày"]];
         [self renewNowInteractive:NO forceFullReinstall:NO completion:nil];
-    } else if ([self isLocalDevVPNInstalled]) {
-        // Automatically bounce through LocalDevVPN once per 4 hours so a new day auto-renews with zero extra taps.
+    } else if ([self isLocalDevVPNInstalled] || [self isKaringInstalled]) {
+        // Automatically bounce through LocalDevVPN or Karing once per 4 hours so a new day auto-renews cleanly.
         int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
         int64_t lastBounce = (int64_t)[ud doubleForKey:kPrefLastAutoVPNBounce];
         if ((now - lastBounce) >= (4 * 3600)) {
             [ud setDouble:(double)now forKey:kPrefLastAutoVPNBounce];
-            [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng VPN 10.7.0.1 đang tắt → tự mở LocalDevVPN để gia hạn.", dueReason ?: @"hàng ngày"]];
+            [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng VPN 10.7.0.1 đang tắt → tự bật %@ để gia hạn.", dueReason ?: @"hàng ngày", [self isLocalDevVPNInstalled] ? @"LocalDevVPN" : @"Karing"]];
             [self openLocalDevVPNOrStoreAndPendingRenew:YES];
         } else {
             [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng VPN 10.7.0.1 đang tắt (đã thử mở VPN gần đây, chờ bật thủ công).", dueReason ?: @"hàng ngày"]];
         }
-    } else if ([self isSingBoxInstalled]) {
-        [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng VPN 10.7.0.1 đang tắt — hãy bật sing-box MT (hoặc tạo Tự động hóa Phím tắt Start sing-box).", dueReason ?: @"hàng ngày"]];
+    } else if ([self isWireGuardInstalled] || [self isSingBoxInstalled]) {
+        [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng VPN 10.7.0.1 đang tắt — hãy bật %@ rồi mở lại app.", dueReason ?: @"hàng ngày", self.activeLoopbackProviderName]];
     } else {
-        [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng chưa cài sing-box MT hoặc LocalDevVPN.", dueReason ?: @"hàng ngày"]];
+        [self appendLog:[NSString stringWithFormat:@"[AUTO-FG] Đến hạn (%@) nhưng chưa cài Karing / WireGuard / LocalDevVPN.", dueReason ?: @"hàng ngày"]];
     }
 }
 
@@ -526,7 +527,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     if (!vpnUp) {
         if (st.hasProfile && st.remainingDays <= 4.0) {
             [self postLocalNotificationWithTitle:[NSString stringWithFormat:@"Cần bật VPN 10.7.0.1 để gia hạn %@", self.appDisplayTitle]
-                                            body:[NSString stringWithFormat:@"%@ còn %.1f ngày. Mở sing-box MT (hoặc LocalDevVPN) rồi mở %@ để gia hạn 7 ngày.", self.appDisplayTitle, st.remainingDays, self.appDisplayTitle]];
+                                            body:[NSString stringWithFormat:@"%@ còn %.1f ngày. Bật Karing (hoặc WireGuard / LocalDevVPN) rồi mở %@ để gia hạn 7 ngày.", self.appDisplayTitle, st.remainingDays, self.appDisplayTitle]];
         }
         [task setTaskCompletedWithSuccess:YES];
         return;
@@ -786,27 +787,54 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
     return u ? [[UIApplication sharedApplication] canOpenURL:u] : NO;
 }
 
+- (BOOL)isKaringInstalled {
+    NSURL *u = [NSURL URLWithString:@"karing://"];
+    return u ? [[UIApplication sharedApplication] canOpenURL:u] : NO;
+}
+
 - (BOOL)isSingBoxInstalled {
     NSURL *u = [NSURL URLWithString:@"sing-box://"];
     return u ? [[UIApplication sharedApplication] canOpenURL:u] : NO;
 }
 
+- (BOOL)isWireGuardInstalled {
+    NSURL *u = [NSURL URLWithString:@"wireguard://"];
+    return u ? [[UIApplication sharedApplication] canOpenURL:u] : NO;
+}
+
 - (NSString *)activeLoopbackProviderName {
-    if ([self isLocalDevVPNInstalled] && [self isSingBoxInstalled]) {
-        return @"sing-box MT / LocalDevVPN";
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    if ([self isKaringInstalled]) [names addObject:@"Karing"];
+    if ([self isWireGuardInstalled]) [names addObject:@"WireGuard"];
+    if ([self isLocalDevVPNInstalled]) [names addObject:@"LocalDevVPN"];
+    if ([self isSingBoxInstalled]) [names addObject:@"sing-box"];
+    if (names.count == 0) return @"VPN Loopback";
+    return [names componentsJoinedByString:@" / "];
+}
+
+- (void)openKaringImportProfile {
+    if (![self isKaringInstalled]) {
+        NSURL *storeURL = [NSURL URLWithString:kDSKaringStoreURL];
+        if (storeURL) {
+            [[UIApplication sharedApplication] openURL:storeURL options:@{} completionHandler:nil];
+        }
+        return;
     }
-    if ([self isSingBoxInstalled]) {
-        return @"sing-box MT";
+    NSCharacterSet *allowed = [NSCharacterSet URLQueryAllowedCharacterSet];
+    NSMutableCharacterSet *strict = [allowed mutableCopy];
+    [strict removeCharactersInString:@":/?#[]@!$&'()*+,;="];
+    NSString *encURL = [kDSKaringProfileRawURL stringByAddingPercentEncodingWithAllowedCharacters:strict] ?: kDSKaringProfileRawURL;
+    NSString *deepLink = [NSString stringWithFormat:@"karing://install-config?url=%@&name=Dopamine-S%%20Direct", encURL];
+    NSURL *target = [NSURL URLWithString:deepLink];
+    if (target) {
+        [self appendLog:@"[VPN] Mở Karing nạp cấu hình Dopamine-S Direct."];
+        [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:nil];
     }
-    if ([self isLocalDevVPNInstalled]) {
-        return @"LocalDevVPN";
-    }
-    return @"VPN Loopback (10.7.0.1)";
 }
 
 - (void)openSingBoxImportProfile {
     if (![self isSingBoxInstalled]) {
-        NSURL *storeURL = [NSURL URLWithString:kDSSingBoxStoreURL];
+        NSURL *storeURL = [NSURL URLWithString:kDSKaringStoreURL];
         if (storeURL) {
             [[UIApplication sharedApplication] openURL:storeURL options:@{} completionHandler:nil];
         }
@@ -819,7 +847,7 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
     NSString *deepLink = [NSString stringWithFormat:@"sing-box://import-remote-profile?url=%@#Dopamine-S%%20Loopback", encURL];
     NSURL *target = [NSURL URLWithString:deepLink];
     if (target) {
-        [self appendLog:@"[VPN] Mở sing-box MT nạp cấu hình Loopback 10.7.0.1."];
+        [self appendLog:@"[VPN] Mở sing-box nạp cấu hình Loopback 10.7.0.1."];
         [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:nil];
     }
 }
@@ -831,10 +859,14 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
     NSURL *target = nil;
     if ([self isLocalDevVPNInstalled]) {
         target = [NSURL URLWithString:[NSString stringWithFormat:@"localdevvpn://enable?scheme=%@", ds_url_scheme()]];
+    } else if ([self isKaringInstalled]) {
+        target = [NSURL URLWithString:@"karing://connect?background=true"];
+    } else if ([self isWireGuardInstalled]) {
+        target = [NSURL URLWithString:@"wireguard://"];
     } else if ([self isSingBoxInstalled]) {
         target = [NSURL URLWithString:@"sing-box://"];
     } else {
-        target = [NSURL URLWithString:kDSSingBoxStoreURL];
+        target = [NSURL URLWithString:kDSKaringStoreURL];
     }
     if (target) {
         [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:nil];

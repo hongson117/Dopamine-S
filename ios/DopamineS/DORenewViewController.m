@@ -17,7 +17,7 @@
 @property (nonatomic, strong) UIButton *renewNowButton;
 @property (nonatomic, strong) UIButton *fullResignButton;
 @property (nonatomic, strong) UIButton *vpnButton;
-@property (nonatomic, strong) UIButton *singBoxImportButton;
+@property (nonatomic, strong) UIButton *karingImportButton;
 @property (nonatomic, strong) UISwitch *dailySwitch;
 @property (nonatomic, strong) UILabel *updateStatusLabel;
 @property (nonatomic, strong) UIButton *checkUpdateButton;
@@ -241,12 +241,12 @@
     self.pairingStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
     self.pairingStatusLabel.numberOfLines = 0;
 
-    self.vpnButton = [self makeButtonWithTitle:@"Mở sing-box MT / LocalDevVPN (10.7.0.1)"
+    self.vpnButton = [self makeButtonWithTitle:@"Bật Karing / WireGuard / LocalDevVPN"
                                          color:[UIColor colorWithRed:0.15 green:0.46 blue:0.86 alpha:1.0]
                                         action:@selector(didTapVPNButton)];
-    self.singBoxImportButton = [self makeButtonWithTitle:@"Nạp cấu hình Loopback 1 chạm vào sing-box MT"
-                                                   color:[UIColor colorWithRed:0.20 green:0.55 blue:0.48 alpha:1.0]
-                                                  action:@selector(didTapSingBoxImport)];
+    self.karingImportButton = [self makeButtonWithTitle:@"Nạp cấu hình 1 chạm vào Karing (10.7.0.1)"
+                                                  color:[UIColor colorWithRed:0.20 green:0.55 blue:0.48 alpha:1.0]
+                                                 action:@selector(didTapKaringImport)];
     UIButton *probeBtn = [self makeButtonWithTitle:@"Kiểm tra kết nối 10.7.0.1"
                                              color:[UIColor colorWithWhite:1.0 alpha:0.13]
                                             action:@selector(didTapProbe)];
@@ -256,7 +256,7 @@
     [vpnInner addArrangedSubview:self.vpnStatusLabel];
     [vpnInner addArrangedSubview:self.pairingStatusLabel];
     [vpnInner addArrangedSubview:self.vpnButton];
-    [vpnInner addArrangedSubview:self.singBoxImportButton];
+    [vpnInner addArrangedSubview:self.karingImportButton];
     [vpnInner addArrangedSubview:probeBtn];
     [vpnInner addArrangedSubview:importPairBtn];
     [self.stackView addArrangedSubview:vpnCard];
@@ -392,6 +392,8 @@
 
     BOOL vpnUp = [mgr isLoopbackVPNActive];
     BOOL hasLocalDev = [mgr isLocalDevVPNInstalled];
+    BOOL hasKaring = [mgr isKaringInstalled];
+    BOOL hasWireGuard = [mgr isWireGuardInstalled];
     BOOL hasSingBox = [mgr isSingBoxInstalled];
     self.vpnStatusLabel.text = vpnUp
         ? [NSString stringWithFormat:@"%@ (10.7.0.1): ĐANG BẬT ✓", mgr.activeLoopbackProviderName]
@@ -404,20 +406,24 @@
     NSString *vpnTitle = nil;
     if (hasLocalDev) {
         vpnTitle = vpnUp ? @"Mở lại LocalDevVPN" : @"Bật LocalDevVPN (10.7.0.1)";
+    } else if (hasKaring) {
+        vpnTitle = vpnUp ? @"Kết nối lại Karing VPN" : @"Bật Karing VPN (10.7.0.1)";
+    } else if (hasWireGuard) {
+        vpnTitle = vpnUp ? @"Mở WireGuard" : @"Mở WireGuard bật VPN (10.7.0.1)";
     } else if (hasSingBox) {
-        vpnTitle = vpnUp ? @"Mở lại sing-box MT" : @"Mở sing-box MT bật VPN (10.7.0.1)";
+        vpnTitle = vpnUp ? @"Mở lại sing-box" : @"Mở sing-box bật VPN (10.7.0.1)";
     } else {
-        vpnTitle = @"Tải sing-box MT miễn phí (App Store · iOS 15+)";
+        vpnTitle = @"Tải Karing miễn phí (App Store · iOS 15+)";
     }
     UIButtonConfiguration *vpnCfg = [self.vpnButton.configuration copy];
     vpnCfg.title = vpnTitle;
     self.vpnButton.configuration = vpnCfg;
 
-    UIButtonConfiguration *sbCfg = [self.singBoxImportButton.configuration copy];
-    sbCfg.title = hasSingBox
-        ? @"Nạp cấu hình Loopback 1 chạm vào sing-box MT"
-        : @"Tải sing-box MT (App Store · thay LocalDevVPN)";
-    self.singBoxImportButton.configuration = sbCfg;
+    UIButtonConfiguration *krCfg = [self.karingImportButton.configuration copy];
+    krCfg.title = hasKaring
+        ? @"Nạp file cấu hình 1 chạm vào Karing"
+        : @"Tải Karing (App Store · thay LocalDevVPN)";
+    self.karingImportButton.configuration = krCfg;
 
     self.dailySwitch.on = mgr.dailyAutoRenewEnabled;
     if (mgr.savedAppleID.length > 0 && mgr.hasSavedPassword) {
@@ -440,7 +446,7 @@
     } else {
         self.progressLabel.text = mgr.lastError.length > 0
             ? [NSString stringWithFormat:@"Lỗi gần nhất: %@", mgr.lastError]
-            : (mgr.lastSuccessSummary ?: @"Sẵn sàng gia hạn nhanh (~2 giây) hoặc ký lại đầy đủ qua sing-box MT / LocalDevVPN.");
+            : (mgr.lastSuccessSummary ?: @"Sẵn sàng gia hạn nhanh (~2 giây) hoặc ký lại đầy đủ qua Karing / WireGuard / LocalDevVPN.");
         UIButtonConfiguration *rCfg = [self.renewNowButton.configuration copy];
         rCfg.title = @"Gia hạn ngay (+7 ngày)";
         rCfg.baseBackgroundColor = [UIColor colorWithRed:0.13 green:0.65 blue:0.45 alpha:1.0];
@@ -487,8 +493,26 @@
     [[DORenewManager sharedManager] openLocalDevVPNOrStoreAndPendingRenew:NO];
 }
 
-- (void)didTapSingBoxImport {
-    [[DORenewManager sharedManager] openSingBoxImportProfile];
+- (void)didTapKaringImport {
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    if (![mgr isKaringInstalled]) {
+        [mgr openKaringImportProfile];
+        return;
+    }
+    NSString *msg =
+        @"Quy trình thiết lập Karing 1 lần duy nhất (chạy Direct không cần thuê proxy):\n\n"
+        @"1. Bấm \"Nạp vào Karing\" bên dưới để tự thêm profile \"Dopamine-S Direct\" (bấm Lưu/Thêm trong Karing).\n"
+        @"2. Trong Karing vào Cài đặt → TẮT \"Chế độ người mới\" (Novice Mode).\n"
+        @"3. Vào Cài đặt → TUN → mục \"Địa chỉ Loopback\" nhập: 10.7.0.1 (có thể đổi IPv4 thành 10.7.0.2/30).\n"
+        @"4. Ra màn chính Karing chọn chế độ Trực tiếp (Direct) rồi bật VPN.";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Thiết lập Karing (10.7.0.1)"
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Nạp vào Karing" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [mgr openKaringImportProfile];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)didTapProbe {
@@ -612,17 +636,15 @@
     DORenewManager *mgr = [DORenewManager sharedManager];
     NSString *scheme = mgr.urlScheme;
     NSString *guide = [NSString stringWithFormat:
-        @"Hướng dẫn tự gia hạn hàng ngày ổn định nhất (iOS 15–26) dùng sing-box MT (thay thế LocalDevVPN trên App Store):\n\n"
-        @"Bước 1 (Làm 1 lần): Tải \"sing-box MT\" miễn phí trên App Store (iOS 15+), sau đó quay lại đây bấm nút \"Nạp cấu hình Loopback 1 chạm vào sing-box MT\" → bấm Tạo (Create) trong sing-box MT. Cấu hình chỉ định tuyến 10.7.0.1, không đụng DNS hay mạng Wi-Fi/4G.\n\n"
-        @"Bước 2 (Tự động hóa Phím tắt):\n"
-        @"1. Mở Phím tắt (Shortcuts) → Tự động hóa → (+) → Thời gian trong ngày (hoặc Khi cắm sạc).\n"
-        @"   • iOS 15–16: TẮT \"Hỏi trước khi chạy\".\n"
-        @"   • iOS 17–26: chọn \"Chạy ngay lập tức\".\n"
-        @"2. Thêm tác vụ: Start sing-box → chọn profile \"Dopamine-S Loopback\" (nếu máy còn cài LocalDevVPN cũ thì dùng Mở URL: localdevvpn://enable?scheme=%@).\n"
-        @"3. Chờ 2 giây (Wait 2 seconds) → thêm Mở URL: %@://refresh\n"
-        @"4. (Tùy chọn) Chờ 8 giây → thêm tác vụ: Stop sing-box.\n\n"
-        @"Khi chạy, %@ tự gia hạn nhanh 7 ngày trong ~2 giây qua misagent và gửi thông báo kết quả.",
-        scheme, scheme, mgr.appDisplayTitle];
+        @"Hướng dẫn tự gia hạn hàng ngày (iOS 15–26) bằng Karing (miễn phí trên App Store · thay thế LocalDevVPN):\n\n"
+        @"Bước 1 (Làm 1 lần): Tải Karing (App Store) → quay lại đây bấm \"Nạp file cấu hình 1 chạm vào Karing\" → trong Karing tắt \"Chế độ người mới\", vào TUN điền \"Địa chỉ Loopback\" = 10.7.0.1.\n\n"
+        @"Cách A (Không cần Phím tắt): Mở %@ vào ngày mới — app tự gọi karing://connect?background=true để bật VPN và gia hạn 7 ngày trong ~2 giây (hoặc bật sẵn Karing Direct / WireGuard 10.7.0.1).\n\n"
+        @"Cách B (Tự động chạy theo giờ qua Phím tắt · hỗ trợ từ iOS 15+):\n"
+        @"1. Mở Phím tắt → Tự động hóa → (+) → Thời gian trong ngày (tắt \"Hỏi trước khi chạy\" / chọn \"Chạy ngay lập tức\").\n"
+        @"2. Thêm Mở URL: karing://connect?background=true\n"
+        @"3. Chờ 3 giây → thêm Mở URL: %@://refresh\n"
+        @"4. (Tùy chọn) Chờ 8 giây → thêm Mở URL: karing://disconnect?background=true",
+        mgr.appDisplayTitle, scheme];
     [self showAlertTitle:@"Tự động hóa hàng ngày" message:guide];
 }
 

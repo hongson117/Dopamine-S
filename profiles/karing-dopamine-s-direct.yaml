@@ -1,0 +1,28 @@
+# Dopamine-S & Dopamine-RH Loopback Helper Profile for Karing (iOS 15.0+)
+# 100% of internet traffic stays DIRECT (no external proxy server required).
+#
+# Quick Setup in Karing (Vietnamese UI):
+#   1. Tap "Nap cau hinh Karing (1 cham)" inside Dopamine-S / Dopamine-RH -> Add profile.
+#   2. In Karing: Cai dat (Settings) -> turn OFF "Che do nguoi moi" (Novice Mode).
+#   3. In Karing: Cai dat -> TUN -> "Dia chi Loopback" (Loopback Address) -> enter: 10.7.0.1
+#   4. On Karing home screen: select Direct (Truc tiep) and toggle VPN ON.
+
+mixed-port: 7890
+allow-lan: false
+mode: direct
+log-level: info
+
+proxies:
+  - name: "Dopamine-S Direct"
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+
+proxy-groups:
+  - name: "Dopamine-S"
+    type: select
+    proxies:
+      - DIRECT
+
+rules:
+  - MATCH,DIRECT

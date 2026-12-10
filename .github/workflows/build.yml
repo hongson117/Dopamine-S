@@ -131,7 +131,7 @@ jobs:
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           TAG_ARG="${GITHUB_REF_NAME}"
-          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s12"; fi
+          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s13"; fi
           python3 ios/patches/apply_dopamine_s.py \
             --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine" \
             --repo-root "${GITHUB_WORKSPACE}" \
@@ -349,7 +349,7 @@ jobs:
               dopamine-s-linux-x86_64.tar.gz \
               dopamine-s-linux-aarch64.tar.gz \
               SHA256SUMS.txt \
-              --title "Dopamine-S ${GITHUB_REF_NAME} (Rootless + RootHide · sing-box MT Loopback + Auto-Renew + GitHub Self-Update)" \
+              --title "Dopamine-S ${GITHUB_REF_NAME} (Rootless + RootHide · Karing Loopback + Auto-Renew + GitHub Self-Update)" \
               --generate-notes \
             || gh release upload "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S.ipa \

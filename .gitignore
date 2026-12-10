@@ -10,3 +10,5 @@ __pycache__/
 *.pyc
 build/
 upstream/
+Private_WireGuard_Bro/
+Releases_*/
