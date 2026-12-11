@@ -835,7 +835,7 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self.wgReflectorBound = bound;
             self.wgReflectorError = err;
-            [self notifyStatusChanged];
+            [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
         });
     });
 }
