@@ -19,7 +19,6 @@
 @property (nonatomic, strong) UIButton *fullResignButton;
 @property (nonatomic, strong) UIButton *vpnButton;
 @property (nonatomic, strong) UIButton *wgExportButton;
-@property (nonatomic, strong) UIButton *karingImportButton;
 @property (nonatomic, strong) UISwitch *dailySwitch;
 @property (nonatomic, strong) UILabel *updateStatusLabel;
 @property (nonatomic, strong) UIButton *checkUpdateButton;
@@ -248,15 +247,12 @@
     self.pairingStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
     self.pairingStatusLabel.numberOfLines = 0;
 
-    self.vpnButton = [self makeButtonWithTitle:@"Bật LocalDevVPN / Karing / WireGuard"
+    self.vpnButton = [self makeButtonWithTitle:@"Bật LocalDevVPN / WireGuard"
                                          color:[UIColor colorWithRed:0.15 green:0.46 blue:0.86 alpha:1.0]
                                         action:@selector(didTapVPNButton)];
     self.wgExportButton = [self makeButtonWithTitle:@"Xuất Loopback.conf vào WireGuard (0 cần VPS)"
                                               color:[UIColor colorWithRed:0.35 green:0.44 blue:0.82 alpha:1.0]
                                              action:@selector(didTapWireGuardExport)];
-    self.karingImportButton = [self makeButtonWithTitle:@"Nạp cấu hình 1 chạm vào Karing (10.7.0.1)"
-                                                  color:[UIColor colorWithRed:0.20 green:0.55 blue:0.48 alpha:1.0]
-                                                 action:@selector(didTapKaringImport)];
     UIButton *probeBtn = [self makeButtonWithTitle:@"Kiểm tra kết nối 10.7.0.1"
                                              color:[UIColor colorWithWhite:1.0 alpha:0.13]
                                             action:@selector(didTapProbe)];
@@ -271,7 +267,6 @@
     [vpnInner addArrangedSubview:self.pairingStatusLabel];
     [vpnInner addArrangedSubview:self.vpnButton];
     [vpnInner addArrangedSubview:self.wgExportButton];
-    [vpnInner addArrangedSubview:self.karingImportButton];
     [vpnInner addArrangedSubview:probeBtn];
     [vpnInner addArrangedSubview:importPairBtn];
     [vpnInner addArrangedSubview:aShellBtn];
@@ -408,9 +403,7 @@
 
     BOOL vpnUp = [mgr isLoopbackVPNActive];
     BOOL hasLocalDev = [mgr isLocalDevVPNInstalled];
-    BOOL hasKaring = [mgr isKaringInstalled];
     BOOL hasWireGuard = [mgr isWireGuardInstalled];
-    BOOL hasSingBox = [mgr isSingBoxInstalled];
     self.vpnStatusLabel.text = vpnUp
         ? [NSString stringWithFormat:@"%@ (10.7.0.1): ĐANG BẬT ✓", mgr.activeLoopbackProviderName]
         : [NSString stringWithFormat:@"%@ (10.7.0.1): CHƯA BẬT", mgr.activeLoopbackProviderName];
@@ -432,14 +425,10 @@
     NSString *vpnTitle = nil;
     if (hasLocalDev) {
         vpnTitle = vpnUp ? @"Mở lại LocalDevVPN" : @"Bật LocalDevVPN (10.7.0.1)";
-    } else if (hasKaring) {
-        vpnTitle = vpnUp ? @"Kết nối lại Karing VPN" : @"Bật Karing VPN (10.7.0.1)";
     } else if (hasWireGuard) {
         vpnTitle = vpnUp ? @"Mở WireGuard" : @"Mở WireGuard bật VPN (10.7.0.1)";
-    } else if (hasSingBox) {
-        vpnTitle = vpnUp ? @"Mở lại sing-box" : @"Mở sing-box bật VPN (10.7.0.1)";
     } else {
-        vpnTitle = @"Tải Karing miễn phí (App Store · iOS 15+)";
+        vpnTitle = @"Tải WireGuard chính chủ (App Store · iOS 15+)";
     }
     UIButtonConfiguration *vpnCfg = [self.vpnButton.configuration copy];
     vpnCfg.title = vpnTitle;
@@ -450,12 +439,6 @@
         ? @"Xuất Loopback.conf vào WireGuard (0 cần VPS)"
         : @"Tải WireGuard (App Store · 0 cần VPS)";
     self.wgExportButton.configuration = wgCfg;
-
-    UIButtonConfiguration *krCfg = [self.karingImportButton.configuration copy];
-    krCfg.title = hasKaring
-        ? @"Nạp file cấu hình 1 chạm vào Karing"
-        : @"Tải Karing (App Store · thay LocalDevVPN)";
-    self.karingImportButton.configuration = krCfg;
 
     self.dailySwitch.on = mgr.dailyAutoRenewEnabled;
     if (mgr.savedAppleID.length > 0 && mgr.hasSavedPassword) {
@@ -478,7 +461,7 @@
     } else {
         self.progressLabel.text = mgr.lastError.length > 0
             ? [NSString stringWithFormat:@"Lỗi gần nhất: %@", mgr.lastError]
-            : (mgr.lastSuccessSummary ?: @"Sẵn sàng gia hạn nhanh (~2 giây) hoặc ký lại đầy đủ qua Karing / WireGuard / LocalDevVPN.");
+            : (mgr.lastSuccessSummary ?: @"Sẵn sàng gia hạn nhanh (~2 giây) hoặc ký lại đầy đủ qua LocalDevVPN / WireGuard.");
         UIButtonConfiguration *rCfg = [self.renewNowButton.configuration copy];
         rCfg.title = @"Gia hạn ngay (+7 ngày)";
         rCfg.baseBackgroundColor = [UIColor colorWithRed:0.13 green:0.65 blue:0.45 alpha:1.0];
@@ -547,7 +530,7 @@
         @"1. Tải miễn phí \"a-Shell mini\" và \"WireGuard\" từ App Store.\n"
         @"2. Mở a-Shell mini, dán lệnh:\n%@\n"
         @"3. Chọn Install → Any IPA / Link và dán link IPA chính thức:\n%@\n\n"
-        @"(Với iOS 15–26: cài lần đầu qua bộ cài USB Windows/Mac/Linux rồi tự gia hạn trên máy bằng WireGuard cục bộ 127.0.0.1:51820 hoặc Karing.)",
+        @"(Với iOS 15–26: cài lần đầu qua bộ cài USB Windows/Mac/Linux rồi tự gia hạn trên máy bằng WireGuard cục bộ 127.0.0.1:51820 hoặc LocalDevVPN.)",
         mgr.appDisplayTitle, cmd, ipaURL];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Cài qua a-Shell mini (iOS 27+)"
                                                                 message:msg
@@ -562,28 +545,6 @@
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Tải a-Shell mini (App Store)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [mgr openAShellMiniStore];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)didTapKaringImport {
-    DORenewManager *mgr = [DORenewManager sharedManager];
-    if (![mgr isKaringInstalled]) {
-        [mgr openKaringImportProfile];
-        return;
-    }
-    NSString *msg =
-        @"Quy trình thiết lập Karing 1 lần duy nhất (chạy Direct không cần thuê proxy):\n\n"
-        @"1. Bấm \"Nạp vào Karing\" bên dưới để tự thêm profile \"Dopamine-S Direct\" (bấm Lưu/Thêm trong Karing).\n"
-        @"2. Trong Karing vào Cài đặt → TẮT \"Chế độ người mới\" (Novice Mode).\n"
-        @"3. Vào Cài đặt → TUN → mục \"Địa chỉ Loopback\" nhập: 10.7.0.1 (có thể đổi IPv4 thành 10.7.0.2/30).\n"
-        @"4. Ra màn chính Karing chọn chế độ Trực tiếp (Direct) rồi bật VPN.";
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Thiết lập Karing (10.7.0.1)"
-                                                                message:msg
-                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Nạp vào Karing" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [mgr openKaringImportProfile];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
@@ -710,15 +671,15 @@
     DORenewManager *mgr = [DORenewManager sharedManager];
     NSString *scheme = mgr.urlScheme;
     NSString *guide = [NSString stringWithFormat:
-        @"Hướng dẫn tự gia hạn hàng ngày (iOS 15–26) bằng Karing (miễn phí trên App Store · thay thế LocalDevVPN):\n\n"
-        @"Bước 1 (Làm 1 lần): Tải Karing (App Store) → quay lại đây bấm \"Nạp file cấu hình 1 chạm vào Karing\" → trong Karing tắt \"Chế độ người mới\", vào TUN điền \"Địa chỉ Loopback\" = 10.7.0.1.\n\n"
-        @"Cách A (Không cần Phím tắt): Mở %@ vào ngày mới — app tự gọi karing://connect?background=true để bật VPN và gia hạn 7 ngày trong ~2 giây (hoặc bật sẵn Karing Direct / WireGuard 10.7.0.1).\n\n"
-        @"Cách B (Tự động chạy theo giờ qua Phím tắt · hỗ trợ từ iOS 15+):\n"
-        @"1. Mở Phím tắt → Tự động hóa → (+) → Thời gian trong ngày (tắt \"Hỏi trước khi chạy\" / chọn \"Chạy ngay lập tức\").\n"
-        @"2. Thêm Mở URL: karing://connect?background=true\n"
-        @"3. Chờ 3 giây → thêm Mở URL: %@://refresh\n"
-        @"4. (Tùy chọn) Chờ 8 giây → thêm Mở URL: karing://disconnect?background=true",
-        mgr.appDisplayTitle, scheme];
+        @"Hướng dẫn tự gia hạn hàng ngày (iOS 15–26) chỉ dùng WireGuard chính chủ (0 cần VPS) hoặc LocalDevVPN:\n\n"
+        @"Bước 1 (Làm 1 lần với WireGuard): Tải WireGuard miễn phí trên App Store → quay lại đây bấm \"Xuất Loopback.conf vào WireGuard\" → chọn WireGuard → Lưu.\n\n"
+        @"Cách A (Mở app gia hạn nhanh): Bật Loopback trong WireGuard (hoặc nếu còn LocalDevVPN thì mở thẳng %@) → app tự gia hạn 7 ngày trong ~2 giây.\n\n"
+        @"Cách B (Tự động chạy theo giờ qua Phím tắt · iOS 15+):\n"
+        @"1. Mở Phím tắt → Tự động hóa → (+) → Thời gian trong ngày (chọn \"Chạy ngay lập tức\").\n"
+        @"2. Thêm tác vụ \"Đặt VPN\" → Kết nối: WireGuard Loopback (hoặc Mở URL: localdevvpn://enable?scheme=%@).\n"
+        @"3. Chờ 2 giây → thêm Mở URL: %@://refresh\n"
+        @"4. (Tùy chọn) Chờ 8 giây → Ngắt kết nối VPN.",
+        mgr.appDisplayTitle, scheme, scheme];
     [self showAlertTitle:@"Tự động hóa hàng ngày" message:guide];
 }
 

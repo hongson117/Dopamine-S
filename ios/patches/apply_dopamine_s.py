@@ -72,9 +72,9 @@ def patch_info_plist(plist_path: Path, cfg: dict, release_tag: str) -> None:
             "CFBundleURLSchemes": [cfg["url_scheme"]],
         }
     ]
-    info["LSApplicationQueriesSchemes"] = ["localdevvpn", "stosvpn", "karing", "sing-box", "wireguard", "apple-magnifier"]
+    info["LSApplicationQueriesSchemes"] = ["localdevvpn", "wireguard", "apple-magnifier"]
     info["NSLocalNetworkUsageDescription"] = (
-        f"{cfg['display_name']} sử dụng kết nối loopback Karing / WireGuard / LocalDevVPN (10.7.0.1) để tự gia hạn chứng chỉ hàng ngày trên thiết bị."
+        f"{cfg['display_name']} sử dụng kết nối loopback LocalDevVPN / WireGuard (10.7.0.1) để tự gia hạn chứng chỉ hàng ngày trên thiết bị."
     )
 
     with plist_path.open("wb") as f:

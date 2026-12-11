@@ -38,7 +38,7 @@ jobs:
 
   build-roothide-ipa:
     needs: [rust-tests]
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - name: Xcode Setup
         uses: maxim-lobanov/setup-xcode@v1
@@ -103,7 +103,7 @@ jobs:
       - name: Apply Dopamine-S RootHide patch (pure UIKit + libdopamine_renew.a)
         run: |
           TAG_ARG="${{ inputs.release_tag || github.ref_name }}"
-          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s14"; fi
+          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s15"; fi
           python3 ios/patches/apply_dopamine_s.py \
             --variant roothide \
             --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine-roothide" \
