@@ -425,19 +425,15 @@
     NSString *vpnTitle = nil;
     if (hasLocalDev) {
         vpnTitle = vpnUp ? @"Mở lại LocalDevVPN" : @"Bật LocalDevVPN (10.7.0.1)";
-    } else if (hasWireGuard) {
-        vpnTitle = vpnUp ? @"Mở WireGuard" : @"Mở WireGuard bật VPN (10.7.0.1)";
     } else {
-        vpnTitle = @"Tải WireGuard chính chủ (App Store · iOS 15+)";
+        vpnTitle = vpnUp ? @"VPN WireGuard đã bật ✓ (10.7.0.1)" : @"Thiết lập & Bật WireGuard (10.7.0.1)";
     }
     UIButtonConfiguration *vpnCfg = [self.vpnButton.configuration copy];
     vpnCfg.title = vpnTitle;
     self.vpnButton.configuration = vpnCfg;
 
     UIButtonConfiguration *wgCfg = [self.wgExportButton.configuration copy];
-    wgCfg.title = hasWireGuard
-        ? @"Xuất Loopback.conf vào WireGuard (0 cần VPS)"
-        : @"Tải WireGuard (App Store · 0 cần VPS)";
+    wgCfg.title = @"Xuất & Thiết lập Loopback.conf cho WireGuard (0 cần VPS)";
     self.wgExportButton.configuration = wgCfg;
 
     self.dailySwitch.on = mgr.dailyAutoRenewEnabled;
@@ -505,20 +501,44 @@
 #pragma mark - Actions
 
 - (void)didTapVPNButton {
-    [[DORenewManager sharedManager] openLocalDevVPNOrStoreAndPendingRenew:NO];
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    if ([mgr isLocalDevVPNInstalled]) {
+        [mgr openLocalDevVPNOrStoreAndPendingRenew:NO];
+    } else {
+        [self didTapWireGuardExport];
+    }
 }
 
 - (void)didTapWireGuardExport {
     DORenewManager *mgr = [DORenewManager sharedManager];
-    if (![mgr isWireGuardInstalled]) {
+    NSString *msg =
+        @"Thiết lập WireGuard Loopback cục bộ (127.0.0.1:51820 · 0 cần VPS):\n\n"
+        @"1. Nếu chưa có WireGuard, bấm \"Tải WireGuard (App Store)\" bên dưới (miễn phí, iOS 15+).\n"
+        @"2. Bấm \"Xuất / Lưu Loopback.conf\" → chọn biểu tượng WireGuard (hoặc Lưu vào Tệp rồi mở WireGuard → dấu + → Tạo từ tệp).\n"
+        @"3. Bật công tắc Loopback trong WireGuard rồi quay lại đây bấm \"Kiểm tra kết nối 10.7.0.1\".\n"
+        @"(Lưu ý: nếu máy có SideStore chạy nền, vuốt đóng SideStore trước để nhả cổng 51820.)";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Thiết lập WireGuard (0 cần VPS)"
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Xuất / Chia sẻ Loopback.conf sang WireGuard" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSURL *fileURL = [mgr wireGuardLoopbackConfigFileURL];
+        UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL] applicationActivities:nil];
+        avc.popoverPresentationController.sourceView = self.wgExportButton;
+        avc.popoverPresentationController.sourceRect = self.wgExportButton.bounds;
+        [self presentViewController:avc animated:YES completion:nil];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Sao chép nội dung Loopback.conf" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *text = [NSString stringWithContentsOfURL:[mgr wireGuardLoopbackConfigFileURL] encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        [UIPasteboard generalPasteboard].string = text;
+        self.progressLabel.text = @"Đã sao chép nội dung Loopback.conf vào bộ nhớ tạm.";
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Tải WireGuard trên App Store (Miễn phí)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [mgr openWireGuardStore];
-        return;
-    }
-    NSURL *fileURL = [mgr wireGuardLoopbackConfigFileURL];
-    UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL] applicationActivities:nil];
-    avc.popoverPresentationController.sourceView = self.wgExportButton;
-    avc.popoverPresentationController.sourceRect = self.wgExportButton.bounds;
-    [self presentViewController:avc animated:YES completion:nil];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = self.wgExportButton;
+    ac.popoverPresentationController.sourceRect = self.wgExportButton.bounds;
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)didTapAShellGuide {

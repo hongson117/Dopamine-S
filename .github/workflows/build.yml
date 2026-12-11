@@ -131,7 +131,7 @@ jobs:
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           TAG_ARG="${GITHUB_REF_NAME}"
-          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s15"; fi
+          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s16"; fi
           python3 ios/patches/apply_dopamine_s.py \
             --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine" \
             --repo-root "${GITHUB_WORKSPACE}" \

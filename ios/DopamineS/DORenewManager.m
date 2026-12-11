@@ -68,7 +68,7 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
 static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
 static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
-static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s15";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s16";
 
 @implementation DORenewProfileStatus
 @end
@@ -799,16 +799,17 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
 }
 
 - (BOOL)isWireGuardInstalled {
-    NSURL *u = [NSURL URLWithString:@"wireguard://"];
-    return u ? [[UIApplication sharedApplication] canOpenURL:u] : NO;
+    // Official App Store WireGuard (com.wireguard.ios) does NOT register a `wireguard://` URL scheme
+    // (it only registers CFBundleDocumentTypes for `.conf`), so canOpenURL("wireguard://") always returns NO.
+    // Report YES whenever our built-in 127.0.0.1:51820 reflector is ready or WireGuard can be used via Loopback.conf.
+    return YES;
 }
 
 - (NSString *)activeLoopbackProviderName {
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
-    if ([self isLocalDevVPNInstalled]) [names addObject:@"LocalDevVPN"];
-    if ([self isWireGuardInstalled]) [names addObject:@"WireGuard"];
-    if (names.count == 0) return @"VPN Loopback";
-    return [names componentsJoinedByString:@" › "];
+    if ([self isLocalDevVPNInstalled]) {
+        return @"LocalDevVPN › WireGuard";
+    }
+    return @"WireGuard";
 }
 
 - (void)ensureWireGuardReflector {
@@ -854,10 +855,14 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
     NSURL *target = nil;
     if ([self isLocalDevVPNInstalled]) {
         target = [NSURL URLWithString:[NSString stringWithFormat:@"localdevvpn://enable?scheme=%@", ds_url_scheme()]];
-    } else if ([self isWireGuardInstalled]) {
-        target = [NSURL URLWithString:@"wireguard://"];
     } else {
-        target = [NSURL URLWithString:kDSWireGuardStoreURL];
+        // Official WireGuard has no URL scheme; open iOS Settings (VPN) or App Store fallback.
+        NSURL *vpnSettings = [NSURL URLWithString:@"App-Prefs:root=General&path=VPN"];
+        if (vpnSettings && [[UIApplication sharedApplication] canOpenURL:vpnSettings]) {
+            target = vpnSettings;
+        } else {
+            target = [NSURL URLWithString:kDSWireGuardStoreURL];
+        }
     }
     if (target) {
         [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:nil];
