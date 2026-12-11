@@ -328,7 +328,7 @@ jobs:
               dopamine-s-roothide-linux-x86_64.tar.gz \
               dopamine-s-roothide-linux-aarch64.tar.gz \
               SHA256SUMS-roothide.txt \
-              --title "Dopamine-S ${REL_TAG} (Rootless + RootHide · Karing Loopback + Auto-Renew + GitHub Self-Update)" \
+              --title "Dopamine-S ${REL_TAG} (Rootless + RootHide · WireGuard Local Loopback 127.0.0.1:51820)" \
               --generate-notes \
             || gh release upload "${REL_TAG}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S-Roothide.ipa \

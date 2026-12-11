@@ -2,38 +2,44 @@
   <img src="docs/assets/dopamine-s-showcase.jpg" alt="Dopamine-S Showcase" width="100%">
 </p>
 
-<h1 align="center">Dopamine-S</h1>
+<h1 align="center">Dopamine-S &amp; Dopamine-RH</h1>
 
 <p align="center">
-  <strong>Jailbreak Rootless mã nguồn mở dựng trên <code>opa334/Dopamine 3.0.13</code> — Tích hợp sẵn Tự Gia Hạn 7 Ngày ngay trên iPhone/iPad (không cần PC) & Bộ cài USB cho Windows / macOS / Linux</strong>
+  <strong>Jailbreak Rootless &amp; RootHide mã nguồn mở dựng trên <code>opa334/Dopamine 3.0.13</code> — Tích hợp sẵn Bộ Phản Xạ WireGuard Cục Bộ <code>127.0.0.1:51820</code> (0 cần VPS), Tự Gia Hạn 7 Ngày, Tự Cập Nhật qua GitHub &amp; Bộ cài USB Windows / macOS / Linux</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s9)</strong></a>
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s16)</strong></a>
+  &nbsp;•&nbsp;
+  <a href="https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/Loopback.conf"><strong>📄 File WireGuard Loopback.conf</strong></a>
   &nbsp;•&nbsp;
   <a href="#phạm-vi-thiết-bị--ios-hỗ-trợ">Thiết bị hỗ trợ</a>
   &nbsp;•&nbsp;
   <a href="#hướng-dẫn-cài-đặt-nhanh-3-bước">Hướng dẫn cài nhanh</a>
   &nbsp;•&nbsp;
-  <a href="#tự-gia-hạn-7-ngày-không-cần-máy-tính">Tự gia hạn 7 ngày</a>
+  <a href="#tự-gia-hạn-7-ngày-không-cần-máy-tính-wireguard-0-cần-vps">Tự gia hạn bằng WireGuard</a>
 </p>
 
+> 🔔 **Cập nhật lớn (`v3.0.13-s16` — Tháng 12/2026):** Sau đợt Apple gỡ `LocalDevVPN` &amp; `Open Minis` khỏi App Store và buộc `sing-box` bỏ loopback, **Dopamine-S &amp; Dopamine-RH `v3.0.13-s16`** đã loại bỏ hoàn toàn `sing-box` / app trung gian và tích hợp thẳng **bộ phản xạ WireGuard cục bộ `127.0.0.1:51820`** vào trong lõi app — chạy **100% offline ngay trên iPhone (`<1 ms`), 0 cần thuê VPS**, chỉ dùng duy nhất app **[WireGuard chính chủ miễn phí trên App Store (`id1441195209`)](https://apps.apple.com/app/id1441195209)** (vẫn tự nhận ưu tiên **`LocalDevVPN › WireGuard`** nếu máy còn cài sẵn LocalDevVPN cũ).
+
 ---
 
-## Điểm nổi bật của Dopamine-S
+## Điểm nổi bật của Dopamine-S &amp; Dopamine-RH
 
-- **Giữ nguyên Passcode, Touch ID / Face ID & iCloud**: Khác với `palera1n` trên chip A11 (iPhone 8 / 8 Plus / X iOS 16 bắt buộc bỏ mật khẩu khóa màn hình và mất vân tay), `Dopamine-S` chạy ở chế độ semi-untethered nên **đặt mật khẩu khóa màn hình, dùng Touch ID / Face ID, Apple Pay và đăng nhập iCloud hoạt động nguyên vẹn 100%**.
-- **Khởi động lại máy không cần PC kích lại**: Sau khi tắt nguồn mở lại, app `Dopamine-S` và toàn bộ tweak vẫn còn nguyên — chỉ cần mở app trên điện thoại bấm **Jailbreak** vài giây là Sileo lên lại ngay.
-- **Tự gia hạn chứng chỉ 7 ngày & tự chuyển từ mọi nguồn cài ban đầu sang Apple ID miễn phí**: Dù bạn cài ban đầu bằng bộ cài USB, ESign, KSign, chứng chỉ Enterprise, `.p12`, Sideloadly hay Apple ID khác — chỉ cần nhập file ghép nối (`pairing.plist` / file `.mobiledevicepairing` sẵn có của SideStore ngay trong app Tệp, hoặc chạy `--pair-only` 5 giây) rồi đăng nhập Apple ID miễn phí và bấm **Gia hạn ngay**. App tự động chuyển sang bản 1-slot mới, tự chép sẵn khóa ký + file ghép nối sang bản mới qua `HouseArrest` trên `LocalDevVPN`, từ đó gia hạn nhanh ~2 giây qua `misagent` mỗi ngày mà không cần PC.
-- **Bộ cài USB gọn nhẹ cho cả 3 hệ điều hành**: Chỉ cần tải về giải nén và chạy 1 lần đầu tiên trên **Windows**, **macOS (Apple Silicon & Intel)** hoặc **Linux (`x86_64` & `aarch64`)** — tự ghép nối Trust USB, tự bật Wi-Fi Lockdown, tự ký và chép sẵn khóa ký + file ghép nối vào vùng bảo mật riêng của app.
-- **Có đủ 2 phiên bản Rootless & RootHide**:
+- **Tích hợp sẵn bộ phản xạ WireGuard cục bộ `127.0.0.1:51820` (0 cần VPS):** Triển khai chuẩn WireGuard `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s` ngay trong lõi Rust (`wg_loopback.rs`), tương thích trực tiếp `Loopback.conf` và `SideStore.conf` của `em_proxy`. Trong mục **Tự gia hạn** có sẵn nút **Xuất &amp; Thiết lập `Loopback.conf` cho WireGuard (0 cần VPS)** để chia sẻ thẳng sang app WireGuard chỉ với 1 chạm (không cần gõ tay hay thuê máy chủ).
+- **Tự cập nhật 1 chạm trực tiếp từ GitHub:** Ai đang cài `Dopamine-S` / `Dopamine-RH` bản cũ chỉ cần vào **Tự gia hạn → Kiểm tra bản mới trên GitHub → Tải, ký &amp; nâng cấp** — tự đối chiếu mã băm **SHA-256**, tự ký bằng Apple ID đã lưu và cài đè giữ nguyên toàn bộ cấu hình &amp; dữ liệu (hoặc mở TrollStore nếu dùng `.tipa`).
+- **Giữ nguyên Passcode, Touch ID / Face ID &amp; iCloud:** Khác với `palera1n` trên chip A11 (iPhone 8 / 8 Plus / X iOS 16 bắt buộc bỏ mật khẩu khóa màn hình và mất vân tay), `Dopamine-S` chạy ở chế độ semi-untethered nên **mật khẩu khóa màn hình, Touch ID / Face ID, Apple Pay và iCloud hoạt động nguyên vẹn 100%**.
+- **Khởi động lại máy không cần PC kích lại:** Sau khi tắt nguồn mở lại, app `Dopamine-S` / `Dopamine-RH` và toàn bộ tweak vẫn còn nguyên — chỉ cần mở app bấm **Jailbreak** vài giây là Sileo lên lại ngay.
+- **Tự gia hạn chứng chỉ 7 ngày (~2 giây) &amp; tự chuyển đổi nguồn ký:** Dù cài ban đầu qua USB, ESign, KSign, chứng chỉ Enterprise, `.p12` hay Sideloadly — chỉ cần nhập file ghép nối (`pairing.plist` / `.mobiledevicepairing`) rồi đăng nhập Apple ID miễn phí và bấm **Gia hạn ngay**. App tự gia hạn nhanh qua `misagent` trong ~2 giây mà không cần máy tính.
+- **Bộ cài USB gọn nhẹ cho cả 3 hệ điều hành + Hỗ trợ `a-Shell mini` (iOS 27+):** Chạy 1 lần đầu trên **Windows**, **macOS (Apple Silicon &amp; Intel)** hoặc **Linux (`x86_64` &amp; `aarch64`)** — tự ghép nối Trust USB, tự bật Wi-Fi Lockdown, tự ký và chép sẵn khóa ký + file ghép nối vào app.
+- **Có đủ 2 phiên bản Rootless &amp; RootHide:**
   - **`Dopamine-S` (Rootless)** — dựng từ `opa334/Dopamine 3.0.13` (`5b1d2c1c3b`), cài trực tiếp hầu hết tweak rootless trên Sileo.
   - **`Dopamine-RH` (RootHide)** — dựng từ `roothide/Dopamine-roothide 3.0.13-30` (`9617d75f47`), đi kèm **RootHide Manager** giúp ẩn jailbreak theo từng app (hỗ trợ qua mặt app ngân hàng / game chống jailbreak tốt hơn).
-- **Giữ nguyên 100% lõi jailbreak gốc**: giữ nguyên `BaseBin`, `Packages` và đủ 9 exploit frameworks (`ClearSword`, `DarkSword`, `Titan`, `badRecovery`, `dmaFail`, `kfd`, `momentarius`, `multicast_bytecopy`, `weightBufs`). Nếu cài qua **TrollStore**, app tự nhận diện trạng thái vĩnh viễn.
+- **Giữ nguyên 100% lõi jailbreak gốc:** Bảo toàn `BaseBin`, `Packages` và đủ 9 exploit frameworks (`ClearSword`, `DarkSword`, `Titan`, `badRecovery`, `dmaFail`, `kfd`, `momentarius`, `multicast_bytecopy`, `weightBufs`). Nếu cài qua **TrollStore**, app tự nhận diện trạng thái vĩnh viễn.
 
 ---
 
-## Phạm vi thiết bị & iOS hỗ trợ
+## Phạm vi thiết bị &amp; iOS hỗ trợ
 
 Theo đúng phạm vi hỗ trợ của `opa334/Dopamine 3.0.13`:
 
@@ -43,29 +49,32 @@ Theo đúng phạm vi hỗ trợ của `opa334/Dopamine 3.0.13`:
 | **arm64e A12 / A13** (iPhone XS / XR / 11 / SE 2, iPad A12 / A13) | **iOS / iPadOS 15.0 – 18.7.1** và **26.0 – 26.0.1** | Classic Lockdown (15–16) / RemotePairing RSD (17–26) |
 | **arm64e A14 trở lên** (iPhone 12 / 13 / 14 / 15, iPad M1 / M2...) | **iOS / iPadOS 15.0 – 17.3.1** | Classic Lockdown (15–16) / RemotePairing RSD (17+) |
 
-> **Trạng thái kiểm chứng thực tế**: Đã xác minh chạy thành công toàn trình trên máy thật **iPhone 8 Plus (`iPhone10,2`, chip A11, iOS `16.7.12`)** — cài USB tự Trust trên Windows, jailbreak Sileo ổn định, giữ Passcode + Touch ID + iCloud, kết nối `LocalDevVPN` (`10.7.0.1`) và tự gia hạn 7 ngày ngay trên thiết bị. Các máy `arm64e` iOS 17–26 sử dụng đường truyền RemotePairing RSD chuẩn của `idevice` và sẽ tiếp tục nhận phản hồi kiểm chứng từ cộng đồng.
+> **Trạng thái kiểm chứng thực tế**: Đã xác minh thực tế trên máy thật **iPhone 8 Plus (`iPhone10,2`, chip A11, iOS `16.7.12`)** — cài USB tự Trust trên Windows, jailbreak Sileo ổn định (cả Rootless &amp; RootHide), giữ Passcode + Touch ID + iCloud, lõi phản xạ **`WireGuard cục bộ (127.0.0.1:51820)`** khởi chạy sẵn sàng ngay trên thiết bị, tự cập nhật GitHub và tự gia hạn 7 ngày.
 
 ---
 
-## Tải về bản phát hành mới nhất
+## Tải về bản phát hành mới nhất (`v3.0.13-s16`)
 
-Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s9`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
+Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s16`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
 
 ### Nhánh 1 — `Dopamine-S` (Rootless · `opa334/Dopamine 3.0.13`)
 | Hệ điều hành / Gói | File cần tải | Cách chạy |
 |---|---|---|
 | **Windows (x64)** | `dopamine-s-windows.zip` | Giải nén → chạy `Cai-Dopamine-S.bat` |
-| **macOS (Apple Silicon & Intel)** | `dopamine-s-macos-universal.zip` | Giải nén → chạy `Cai-Dopamine-S.command` |
+| **macOS (Apple Silicon &amp; Intel)** | `dopamine-s-macos-universal.zip` | Giải nén → chạy `Cai-Dopamine-S.command` |
 | **Linux (`x86_64` / `aarch64`)** | `dopamine-s-linux-x86_64.tar.gz` / `dopamine-s-linux-aarch64.tar.gz` | Giải nén → chạy `./cai-dopamine-s.sh` |
-| **IPA / TrollStore** | `Dopamine-S.ipa` / `Dopamine-S.tipa` | Cài bằng TrollStore hoặc công cụ ký riêng |
+| **IPA / TrollStore** | `Dopamine-S.ipa` / `Dopamine-S.tipa` | Tự cập nhật trong app, cài TrollStore hoặc công cụ ký riêng |
 
 ### Nhánh 2 — `Dopamine-RH` (RootHide · `roothide/Dopamine-roothide 3.0.13-30`)
 | Hệ điều hành / Gói | File cần tải | Cách chạy |
 |---|---|---|
 | **Windows (x64)** | `dopamine-s-roothide-windows.zip` | Giải nén → chạy `Cai-Dopamine-RH.bat` |
-| **macOS (Apple Silicon & Intel)** | `dopamine-s-roothide-macos-universal.zip` | Giải nén → chạy `Cai-Dopamine-RH.command` |
+| **macOS (Apple Silicon &amp; Intel)** | `dopamine-s-roothide-macos-universal.zip` | Giải nén → chạy `Cai-Dopamine-RH.command` |
 | **Linux (`x86_64` / `aarch64`)** | `dopamine-s-roothide-linux-x86_64.tar.gz` / `dopamine-s-roothide-linux-aarch64.tar.gz` | Giải nén → chạy `./cai-dopamine-rh.sh` |
-| **IPA / TrollStore** | `Dopamine-S-Roothide.ipa` / `Dopamine-S-Roothide.tipa` | Cài bằng TrollStore hoặc công cụ ký riêng |
+| **IPA / TrollStore** | `Dopamine-S-Roothide.ipa` / `Dopamine-S-Roothide.tipa` | Tự cập nhật trong app, cài TrollStore hoặc công cụ ký riêng |
+
+### Cấu hình WireGuard dùng chung (0 cần VPS)
+- Tải trực tiếp: **[`profiles/Loopback.conf`](https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/Loopback.conf)** *(hoặc xuất 1 chạm ngay trong màn hình **Tự gia hạn** của ứng dụng)*.
 
 > **Lưu ý khi đổi từ Rootless sang RootHide**: Hãy **khởi động lại máy**, mở bản cũ → **Cài đặt** → bật công tắc **Gỡ Jailbreak** → quay ra bấm **Jailbreak** để xóa sạch `/var/jb` trước, sau đó mới xóa app cũ và cài bản RootHide để không còn dấu vết `/var/jb` và không xung đột Sileo.
 >
@@ -75,37 +84,46 @@ Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s9`)](https://githu
 
 ## Hướng dẫn cài đặt nhanh (3 bước)
 
-1. **Cắm cáp USB & cài 1 lần đầu trên máy tính**
+1. **Cắm cáp USB &amp; cài 1 lần đầu trên máy tính** *(hoặc nếu máy đã có bản cũ thì mở app bấm **Kiểm tra bản mới trên GitHub** để tự nâng cấp 1 chạm)*
    - Mở khóa iPhone/iPad, cắm cáp vào máy tính, bấm **Tin cậy (Trust)** nếu máy hỏi.
-   - Chạy `Cai-Dopamine-S.bat` (Windows) / `Cai-Dopamine-S.command` (macOS) / `./cai-dopamine-s.sh` (Linux) → chọn **`1`** và đăng nhập Apple ID (khuyên dùng Apple ID phụ miễn phí).
-   - Bộ cài sẽ tự ghép nối, bật Wi-Fi Lockdown, ký `Dopamine-S.ipa`, cài lên máy và chép sẵn khóa ký + file ghép nối vào app.
-2. **Tin cậy chứng chỉ & bật Chế độ nhà phát triển (iOS 16+)**
-   - Trên iPhone/iPad vào **Cài đặt → Cài đặt chung → Quản lý VPN & Thiết bị** → bấm **Tin cậy** Apple ID vừa dùng.
-   - Trên iOS 16+, bật **Chế độ nhà phát triển** trong **Cài đặt → Quyền riêng tư & Bảo mật → Chế độ nhà phát triển** và khởi động lại theo hướng dẫn của iOS.
-3. **Mở `Dopamine-S` và Jailbreak**
-   - Mở **`Dopamine-S`** → bấm **Jailbreak** → chọn trình quản lý gói **Sileo** (hoặc Zebra) → đợi máy respring là xong.
+   - Chạy `Cai-Dopamine-S.bat` / `Cai-Dopamine-RH.bat` (Windows), `.command` (macOS) hoặc `./cai-dopamine-s.sh` (Linux) → chọn **`1`** và đăng nhập Apple ID (khuyên dùng Apple ID phụ miễn phí).
+   - Bộ cài sẽ tự ghép nối, bật Wi-Fi Lockdown, ký IPA, cài lên máy và chép sẵn khóa ký + file ghép nối vào app.
+2. **Tin cậy chứng chỉ &amp; bật Chế độ nhà phát triển (iOS 16+)**
+   - Trên iPhone/iPad vào **Cài đặt → Cài đặt chung → Quản lý VPN &amp; Thiết bị** → bấm **Tin cậy** Apple ID vừa dùng.
+   - Trên iOS 16+, bật **Chế độ nhà phát triển** trong **Cài đặt → Quyền riêng tư &amp; Bảo mật → Chế độ nhà phát triển** và khởi động lại theo hướng dẫn của iOS.
+3. **Mở `Dopamine-S` / `Dopamine-RH` và Jailbreak**
+   - Mở app → bấm **Jailbreak** → chọn trình quản lý gói **Sileo** (hoặc Zebra) → đợi máy respring là xong.
 
 ---
 
-## Tự gia hạn 7 ngày không cần máy tính
+## Tự gia hạn 7 ngày không cần máy tính (WireGuard · 0 cần VPS)
 
-1. Cài app miễn phí **[LocalDevVPN](https://apps.apple.com/app/id6755608044)** từ App Store.
-2. Mở **`Dopamine-S`** (hoặc **`Dopamine-RH`**) → vào mục **Tự gia hạn (7 ngày)**:
-   - Nếu cài ban đầu từ ESign / KSign / Enterprise / Sideloadly và chưa có file ghép nối, bấm **Nhập file ghép nối (`pairing.plist`)** để chọn thẳng file `.mobiledevicepairing` / `pairingFile.plist` sẵn có của SideStore trong app **Tệp (Files)** (hoặc cắm cáp chạy phím `2` `--pair-only` trong 5 giây).
-   - Đăng nhập đúng Apple ID miễn phí muốn dùng để tự gia hạn (mật khẩu lưu trong Keychain độc lập).
-3. Bật **`LocalDevVPN`** → quay lại **Tự gia hạn (7 ngày)** → bấm **Gia hạn ngay (+7 ngày)** (nếu bản cũ cài bằng chứng chỉ/Team khác, app sẽ tự cài bản Apple ID miễn phí mới và tự bàn giao `pairing.plist` + khóa ký sang bản mới).
-4. *(Khuyên dùng)* Tạo 1 **Tự động hóa hàng ngày** trong ứng dụng **Phím tắt (Shortcuts)** của iOS (chọn khung giờ mỗi ngày, ví dụ 08:00 sáng) với 3 bước:
-   - **Với bản Rootless (`Dopamine-S`)**:
-     - Mở URL: `localdevvpn://enable?scheme=dopamine-s` → Đợi `3 giây` → Mở URL: `dopamine-s://refresh`
-   - **Với bản RootHide (`Dopamine-RH`)**:
-     - Mở URL: `localdevvpn://enable?scheme=dopamine-s-rh` → Đợi `3 giây` → Mở URL: `dopamine-s-rh://refresh`
-
-App sẽ tự gia hạn 7 ngày mỗi ngày mà không cần chạm vào máy tính nữa.
+1. Tải miễn phí app **[WireGuard chính chủ trên App Store (`id1441195209`)](https://apps.apple.com/app/id1441195209)** (hỗ trợ từ iOS 15.0+). *(Nếu trên máy vẫn còn cài sẵn `LocalDevVPN` cũ thì app vẫn tự nhận ưu tiên `LocalDevVPN › WireGuard` bình thường).*
+2. Mở **`Dopamine-S`** (hoặc **`Dopamine-RH`**) → vào mục **Tự gia hạn**:
+   - Kiểm tra dòng xanh **`WireGuard cục bộ (127.0.0.1:51820): Đang sẵn sàng · 0 cần VPS`**.
+   - Nếu cài ban đầu từ nguồn ngoài chưa có file ghép nối, bấm **Nhập file ghép nối (`pairing.plist`)** để chọn file `.mobiledevicepairing` / `pairingFile.plist` trong app Tệp (hoặc chạy phím `2` `--pair-only` qua cáp USB 5 giây).
+   - Đăng nhập đúng Apple ID miễn phí muốn dùng để tự gia hạn (lưu trong Keychain độc lập).
+3. Bấm **Xuất &amp; Thiết lập `Loopback.conf` cho WireGuard (0 cần VPS)** → chọn **Xuất / Chia sẻ `Loopback.conf` sang WireGuard** → chọn biểu tượng **WireGuard → Lưu** *(chỉ cần làm 1 lần duy nhất; tương thích luôn với `SideStore.conf` nếu đã có)*.
+4. Mở **WireGuard** bật công tắc **`Loopback`** → quay lại **Dopamine** bấm **Kiểm tra kết nối 10.7.0.1** và **Gia hạn ngay (+7 ngày)** (~2 giây).
+   - **Mẹo nhỏ:** Nếu máy có cài **SideStore** đang chạy nền, hãy vuốt đóng SideStore trước để nhả cổng UDP `51820` cho bộ phản xạ nội bộ.
+5. *(Khuyên dùng)* Tạo **Tự động hóa hàng ngày** trong ứng dụng **Phím tắt (Shortcuts)** của iOS (chọn khung giờ cố định, bật *Chạy ngay lập tức*):
+   - Tác vụ 1: **Đặt VPN** → Kết nối **WireGuard (`Loopback`)** *(hoặc Mở URL `localdevvpn://enable?scheme=dopamine-s` nếu còn dùng LocalDevVPN)*
+   - Tác vụ 2: **Đợi** `2 giây` → **Mở URL**: `dopamine-s://refresh` *(bản Rootless)* hoặc `dopamine-s-rh://refresh` *(bản RootHide)*
+   - Tác vụ 3 *(tùy chọn)*: **Đợi** `8 giây` → **Đặt VPN** → Ngắt kết nối.
 
 ---
 
-## Ghi công & Giấy phép
+## Lịch sử cập nhật gần nhất
+
+- **`v3.0.13-s16`:** Luôn hiển thị nút **Xuất &amp; Thiết lập `Loopback.conf` cho WireGuard (0 cần VPS)** (mở menu chia sẻ `.conf`, sao chép cấu hình và link App Store — khắc phục việc WireGuard chính chủ không đăng ký URL scheme `wireguard://`).
+- **`v3.0.13-s15`:** Gỡ sạch `sing-box` và `Karing`, giữ duy nhất **`LocalDevVPN › WireGuard`** kèm bộ phản xạ WireGuard cục bộ `127.0.0.1:51820` (`wg_loopback.rs`) và hướng dẫn cài qua `a-Shell mini` cho iOS 27+.
+- **`v3.0.13-s11` – `s13`:** Bổ sung tự cập nhật 1 chạm trực tiếp từ GitHub (kiểm tra SHA-256 + tự ký cài đè), tinh chỉnh UI và nâng cấp hệ thống kiểm tra phiên bản tự động.
+
+---
+
+## Ghi công &amp; Giấy phép
 
 - Lõi jailbreak: **[opa334/Dopamine](https://github.com/opa334/Dopamine)** (`3.0.13`, commit `5b1d2c1c3b`) và **[roothide/Dopamine-roothide](https://github.com/roothide/Dopamine-roothide)** (`3.0.13-30`, commit `9617d75f47`).
-- Lõi ký & giao tiếp thiết bị: dựa trên hệ sinh thái mã nguồn mở Rust (`idevice`, `isideload`, `apple-codesign-quick`).
+- Lõi ký &amp; giao tiếp thiết bị: dựa trên hệ sinh thái mã nguồn mở Rust (`idevice`, `isideload`, `apple-codesign-quick`).
+- Bộ phản xạ WireGuard cục bộ `127.0.0.1:51820`: triển khai thuần Rust chuẩn RFC 7693 / RFC 7748 tương thích cấu hình công khai `em_proxy` (`SideStore.conf` / `Loopback.conf`).
 - Phát hành mã nguồn mở theo giấy phép của dự án gốc và MIT cho phần lõi tự gia hạn / bộ cài bổ sung.
