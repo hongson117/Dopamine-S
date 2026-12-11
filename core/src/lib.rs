@@ -18,6 +18,7 @@ pub mod host_device;
 pub mod ops;
 pub mod owner_setup;
 pub mod self_refresh;
+pub mod wg_loopback;
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::OnceLock;
@@ -109,6 +110,15 @@ pub extern "C" fn ds_call(
     }
     if op_name == "validate_pairing" {
         return into_c_json(ops::validate_pairing_sync(&req));
+    }
+    if op_name == "wg_loopback_start" {
+        return into_c_json(wg_loopback::start_default());
+    }
+    if op_name == "wg_loopback_stop" {
+        return into_c_json(wg_loopback::stop_default());
+    }
+    if op_name == "wg_loopback_status" {
+        return into_c_json(wg_loopback::status_default());
     }
 
     let ui = Ui::new(event_cb, prompt_cb, ctx);

@@ -10,6 +10,7 @@
 @property (nonatomic, strong) UILabel *expiryHeadlineLabel;
 @property (nonatomic, strong) UILabel *identityDetailLabel;
 @property (nonatomic, strong) UILabel *vpnStatusLabel;
+@property (nonatomic, strong) UILabel *wgReflectorLabel;
 @property (nonatomic, strong) UILabel *pairingStatusLabel;
 @property (nonatomic, strong) UILabel *appleIDLabel;
 @property (nonatomic, strong) UILabel *progressLabel;
@@ -17,6 +18,7 @@
 @property (nonatomic, strong) UIButton *renewNowButton;
 @property (nonatomic, strong) UIButton *fullResignButton;
 @property (nonatomic, strong) UIButton *vpnButton;
+@property (nonatomic, strong) UIButton *wgExportButton;
 @property (nonatomic, strong) UIButton *karingImportButton;
 @property (nonatomic, strong) UISwitch *dailySwitch;
 @property (nonatomic, strong) UILabel *updateStatusLabel;
@@ -236,14 +238,22 @@
     self.vpnStatusLabel.textColor = [UIColor whiteColor];
     self.vpnStatusLabel.numberOfLines = 0;
 
+    self.wgReflectorLabel = [[UILabel alloc] init];
+    self.wgReflectorLabel.font = [UIFont systemFontOfSize:12.0];
+    self.wgReflectorLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
+    self.wgReflectorLabel.numberOfLines = 0;
+
     self.pairingStatusLabel = [[UILabel alloc] init];
     self.pairingStatusLabel.font = [UIFont systemFontOfSize:12.5];
     self.pairingStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
     self.pairingStatusLabel.numberOfLines = 0;
 
-    self.vpnButton = [self makeButtonWithTitle:@"Bật Karing / WireGuard / LocalDevVPN"
+    self.vpnButton = [self makeButtonWithTitle:@"Bật LocalDevVPN / Karing / WireGuard"
                                          color:[UIColor colorWithRed:0.15 green:0.46 blue:0.86 alpha:1.0]
                                         action:@selector(didTapVPNButton)];
+    self.wgExportButton = [self makeButtonWithTitle:@"Xuất Loopback.conf vào WireGuard (0 cần VPS)"
+                                              color:[UIColor colorWithRed:0.35 green:0.44 blue:0.82 alpha:1.0]
+                                             action:@selector(didTapWireGuardExport)];
     self.karingImportButton = [self makeButtonWithTitle:@"Nạp cấu hình 1 chạm vào Karing (10.7.0.1)"
                                                   color:[UIColor colorWithRed:0.20 green:0.55 blue:0.48 alpha:1.0]
                                                  action:@selector(didTapKaringImport)];
@@ -253,12 +263,18 @@
     UIButton *importPairBtn = [self makeButtonWithTitle:@"Nhập file ghép nối (pairing.plist)"
                                                   color:[UIColor colorWithWhite:1.0 alpha:0.10]
                                                  action:@selector(didTapImportPairing)];
+    UIButton *aShellBtn = [self makeButtonWithTitle:@"Cài không cần PC qua a-Shell mini (iOS 27+)"
+                                              color:[UIColor colorWithWhite:1.0 alpha:0.09]
+                                             action:@selector(didTapAShellGuide)];
     [vpnInner addArrangedSubview:self.vpnStatusLabel];
+    [vpnInner addArrangedSubview:self.wgReflectorLabel];
     [vpnInner addArrangedSubview:self.pairingStatusLabel];
     [vpnInner addArrangedSubview:self.vpnButton];
+    [vpnInner addArrangedSubview:self.wgExportButton];
     [vpnInner addArrangedSubview:self.karingImportButton];
     [vpnInner addArrangedSubview:probeBtn];
     [vpnInner addArrangedSubview:importPairBtn];
+    [vpnInner addArrangedSubview:aShellBtn];
     [self.stackView addArrangedSubview:vpnCard];
 
     // 4. Daily Automation & Apple ID Card
@@ -401,6 +417,16 @@
     self.vpnStatusLabel.textColor = vpnUp
         ? [UIColor colorWithRed:0.30 green:0.88 blue:0.56 alpha:1.0]
         : [UIColor systemOrangeColor];
+    if (mgr.wgReflectorBound) {
+        self.wgReflectorLabel.text = @"WireGuard cục bộ (127.0.0.1:51820): Đang sẵn sàng · 0 cần VPS";
+        self.wgReflectorLabel.textColor = [UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0];
+    } else if (mgr.wgReflectorError.length > 0) {
+        self.wgReflectorLabel.text = [NSString stringWithFormat:@"WireGuard cục bộ: %@", mgr.wgReflectorError];
+        self.wgReflectorLabel.textColor = [UIColor systemOrangeColor];
+    } else {
+        self.wgReflectorLabel.text = @"WireGuard cục bộ (127.0.0.1:51820): Đang khởi tạo…";
+        self.wgReflectorLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.70];
+    }
     self.pairingStatusLabel.text = [NSString stringWithFormat:@"Ghép nối: %@", mgr.pairingModeLabel];
 
     NSString *vpnTitle = nil;
@@ -418,6 +444,12 @@
     UIButtonConfiguration *vpnCfg = [self.vpnButton.configuration copy];
     vpnCfg.title = vpnTitle;
     self.vpnButton.configuration = vpnCfg;
+
+    UIButtonConfiguration *wgCfg = [self.wgExportButton.configuration copy];
+    wgCfg.title = hasWireGuard
+        ? @"Xuất Loopback.conf vào WireGuard (0 cần VPS)"
+        : @"Tải WireGuard (App Store · 0 cần VPS)";
+    self.wgExportButton.configuration = wgCfg;
 
     UIButtonConfiguration *krCfg = [self.karingImportButton.configuration copy];
     krCfg.title = hasKaring
@@ -491,6 +523,48 @@
 
 - (void)didTapVPNButton {
     [[DORenewManager sharedManager] openLocalDevVPNOrStoreAndPendingRenew:NO];
+}
+
+- (void)didTapWireGuardExport {
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    if (![mgr isWireGuardInstalled]) {
+        [mgr openWireGuardStore];
+        return;
+    }
+    NSURL *fileURL = [mgr wireGuardLoopbackConfigFileURL];
+    UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL] applicationActivities:nil];
+    avc.popoverPresentationController.sourceView = self.wgExportButton;
+    avc.popoverPresentationController.sourceRect = self.wgExportButton.bounds;
+    [self presentViewController:avc animated:YES completion:nil];
+}
+
+- (void)didTapAShellGuide {
+    DORenewManager *mgr = [DORenewManager sharedManager];
+    NSString *cmd = @"curl -fsSL https://raw.githubusercontent.com/FrizzleM/siboot/main/ashell/install.sh | sh";
+    NSString *ipaURL = [mgr latestVariantIPAURLString];
+    NSString *msg = [NSString stringWithFormat:
+        @"Cài %@ trực tiếp trên iOS 27+ không cần PC (thay Open Minis đã bị gỡ):\n\n"
+        @"1. Tải miễn phí \"a-Shell mini\" và \"WireGuard\" từ App Store.\n"
+        @"2. Mở a-Shell mini, dán lệnh:\n%@\n"
+        @"3. Chọn Install → Any IPA / Link và dán link IPA chính thức:\n%@\n\n"
+        @"(Với iOS 15–26: cài lần đầu qua bộ cài USB Windows/Mac/Linux rồi tự gia hạn trên máy bằng WireGuard cục bộ 127.0.0.1:51820 hoặc Karing.)",
+        mgr.appDisplayTitle, cmd, ipaURL];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Cài qua a-Shell mini (iOS 27+)"
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Sao chép lệnh a-Shell mini" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [UIPasteboard generalPasteboard].string = cmd;
+        self.progressLabel.text = @"Đã sao chép lệnh a-Shell mini.";
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Sao chép link IPA" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [UIPasteboard generalPasteboard].string = ipaURL;
+        self.progressLabel.text = @"Đã sao chép link IPA mới nhất.";
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Tải a-Shell mini (App Store)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [mgr openAShellMiniStore];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)didTapKaringImport {

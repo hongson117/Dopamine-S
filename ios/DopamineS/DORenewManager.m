@@ -47,8 +47,19 @@ static NSString *ds_storage_folder_name(void) {
     return ds_is_roothide_bundle() ? @"Dopamine-S-Roothide" : @"Dopamine-S";
 }
 static NSString *const kDSKaringStoreURL        = @"https://apps.apple.com/app/id6472431552";
+static NSString *const kDSWireGuardStoreURL     = @"https://apps.apple.com/app/id1441195209";
+static NSString *const kDSAShellMiniStoreURL    = @"https://apps.apple.com/app/id1543537943";
 static NSString *const kDSKaringProfileRawURL   = @"https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/karing-dopamine-s-direct.yaml";
 static NSString *const kDSSingBoxProfileRawURL  = @"https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/dopamine-s-loopback.json";
+static NSString *const kDSWireGuardLoopbackConf =
+    @"[Interface]\n"
+    @"PrivateKey = AIIeeUDvk3NeAFJ9BWCQvPJize/9WZibMnGJ/0rt5k4=\n"
+    @"Address = 10.7.0.10/24\n"
+    @"\n"
+    @"[Peer]\n"
+    @"PublicKey = kHDoekeYhBvfW9a9UQ+UCmpbG423eejTjcjW+DT+JF0=\n"
+    @"AllowedIPs = 10.7.0.1/32\n"
+    @"Endpoint = 127.0.0.1:51820\n";
 
 static NSString *const kPrefAutoRenewEnabled    = @"ds_daily_auto_renew_enabled";
 static NSString *const kPrefAppleID             = @"ds_saved_apple_id";
@@ -60,7 +71,7 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
 static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
 static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
-static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s13";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s14";
 
 @implementation DORenewProfileStatus
 @end
@@ -83,6 +94,8 @@ static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s13";
 @property (nonatomic, strong, nullable) NSURLSessionDownloadTask *activeDownloadTask;
 @property (nonatomic, copy, nullable) void (^downloadFinishedBlock)(NSURL * _Nullable tempFile, NSError * _Nullable err);
 @property (nonatomic, strong, nullable) DOGitHubUpdateInfo *pendingVPNUpdateInfo;
+@property (nonatomic, assign) BOOL wgReflectorBound;
+@property (nonatomic, copy, nullable) NSString *wgReflectorError;
 @end
 
 static void ds_c_event_callback(void *ctx, const char *jsonEvent) {
@@ -352,6 +365,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 
 - (void)applicationDidFinishLaunching {
     ds_init();
+    [self ensureWireGuardReflector];
     [self ingestUSBStagedFilesIfNeeded];
     [self registerBackgroundTasks];
     [self scheduleNextBackgroundCheck];
@@ -391,6 +405,7 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 }
 
 - (void)applicationDidBecomeActive {
+    [self ensureWireGuardReflector];
     [self ingestUSBStagedFilesIfNeeded];
 
     if (self.pendingVPNUpdateInfo && [self isLoopbackVPNActive] && !self.isBusy) {
@@ -804,12 +819,48 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
 
 - (NSString *)activeLoopbackProviderName {
     NSMutableArray<NSString *> *names = [NSMutableArray array];
+    if ([self isLocalDevVPNInstalled]) [names addObject:@"LocalDevVPN"];
     if ([self isKaringInstalled]) [names addObject:@"Karing"];
     if ([self isWireGuardInstalled]) [names addObject:@"WireGuard"];
-    if ([self isLocalDevVPNInstalled]) [names addObject:@"LocalDevVPN"];
     if ([self isSingBoxInstalled]) [names addObject:@"sing-box"];
     if (names.count == 0) return @"VPN Loopback";
-    return [names componentsJoinedByString:@" / "];
+    return [names componentsJoinedByString:@" › "];
+}
+
+- (void)ensureWireGuardReflector {
+    dispatch_async(self.workerQueue, ^{
+        NSDictionary *res = [self invokeCoreOp:@"wg_loopback_start" payload:@{} interactive:NO];
+        BOOL bound = [res[@"bound"] boolValue];
+        NSString *err = [res[@"error"] isKindOfClass:[NSString class]] ? res[@"error"] : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.wgReflectorBound = bound;
+            self.wgReflectorError = err;
+            [self notifyStatusChanged];
+        });
+    });
+}
+
+- (NSURL *)wireGuardLoopbackConfigFileURL {
+    NSString *name = ds_is_roothide_bundle() ? @"Dopamine-RH-Loopback.conf" : @"Dopamine-S-Loopback.conf";
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+    [kDSWireGuardLoopbackConf writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    return [NSURL fileURLWithPath:path];
+}
+
+- (void)openWireGuardStore {
+    NSURL *u = [NSURL URLWithString:kDSWireGuardStoreURL];
+    if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+}
+
+- (void)openAShellMiniStore {
+    NSURL *u = [NSURL URLWithString:kDSAShellMiniStoreURL];
+    if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+}
+
+- (NSString *)latestVariantIPAURLString {
+    return ds_is_roothide_bundle()
+        ? @"https://github.com/hongson117/Dopamine-S/releases/latest/download/Dopamine-RH.ipa"
+        : @"https://github.com/hongson117/Dopamine-S/releases/latest/download/Dopamine-S.ipa";
 }
 
 - (void)openKaringImportProfile {

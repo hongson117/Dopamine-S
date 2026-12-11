@@ -53,6 +53,8 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 @property (nonatomic, readonly) BOOL hasSavedPassword;
 @property (nonatomic, readonly) BOOL hasPairingFile;
 @property (nonatomic, readonly, copy) NSString *pairingModeLabel;
+@property (nonatomic, readonly) BOOL wgReflectorBound;
+@property (nonatomic, readonly, copy, nullable) NSString *wgReflectorError;
 
 /// Called from DOAppDelegate didFinishLaunchingWithOptions.
 - (void)applicationDidFinishLaunching;
@@ -76,6 +78,11 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 - (void)openLocalDevVPNOrStoreAndPendingRenew:(BOOL)triggerRenewOnReturn;
 - (void)openKaringImportProfile;
 - (void)openSingBoxImportProfile;
+- (void)ensureWireGuardReflector;
+- (NSURL *)wireGuardLoopbackConfigFileURL;
+- (void)openWireGuardStore;
+- (void)openAShellMiniStore;
+- (NSString *)latestVariantIPAURLString;
 
 /// Save / clear Apple ID credentials in independent Dopamine-S Keychain.
 - (void)saveAppleID:(NSString *)appleID password:(NSString *)password;
