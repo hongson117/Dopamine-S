@@ -269,8 +269,8 @@ pub async fn prepare_wireless(provider: &impl IdeviceProvider, expected_udid: &s
                     println!(
                         "{} ({key})",
                         tr(
-                            "✓ Đã bật kết nối Wi-Fi Lockdown cho LocalDevVPN",
-                            "✓ Enabled Wi-Fi Lockdown for LocalDevVPN"
+                            "✓ Đã bật kết nối Wi-Fi Lockdown cho WireGuard Loopback (10.7.0.1)",
+                            "✓ Enabled Wi-Fi Lockdown for WireGuard Loopback (10.7.0.1)"
                         )
                     );
                 }

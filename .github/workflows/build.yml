@@ -184,7 +184,9 @@ jobs:
           $pkg = New-Item -ItemType Directory -Force -Path "pkg-win"
           Copy-Item installer/target/release/dopamine-s-installer.exe (Join-Path $pkg "dopamine-s-win.exe")
           Copy-Item installer/windows/Cai-Dopamine-S.bat $pkg
+          Copy-Item installer/windows/Fix-Lockdown-Windows.bat $pkg
           Copy-Item installer/windows/README-VI.txt $pkg
+          Copy-Item profiles/Loopback.conf $pkg
           Copy-Item Dopamine-S.ipa $pkg
           $rows = Get-ChildItem -LiteralPath $pkg -File | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
           [IO.File]::WriteAllLines((Join-Path $pkg 'SHA256SUMS.txt'), $rows, [Text.UTF8Encoding]::new($false))
@@ -225,9 +227,10 @@ jobs:
           cp dopamine-s-mac pkg-mac/
           cp installer/macos/Cai-Dopamine-S.command pkg-mac/
           cp installer/macos/README-VI.txt pkg-mac/
+          cp profiles/Loopback.conf pkg-mac/
           cp Dopamine-S.ipa pkg-mac/
           chmod +x pkg-mac/Cai-Dopamine-S.command pkg-mac/dopamine-s-mac
-          (cd pkg-mac && shasum -a 256 dopamine-s-mac Cai-Dopamine-S.command README-VI.txt Dopamine-S.ipa > SHA256SUMS.txt)
+          (cd pkg-mac && shasum -a 256 dopamine-s-mac Cai-Dopamine-S.command README-VI.txt Loopback.conf Dopamine-S.ipa > SHA256SUMS.txt)
           (cd pkg-mac && zip -r ../dopamine-s-macos-universal.zip .)
       - uses: actions/upload-artifact@v4
         with:
@@ -255,10 +258,11 @@ jobs:
           cp installer/target/release/dopamine-s-installer pkg-linux-x64/dopamine-s-linux
           cp installer/linux/cai-dopamine-s.sh pkg-linux-x64/
           cp installer/linux/README-VI.txt pkg-linux-x64/
+          cp profiles/Loopback.conf pkg-linux-x64/
           cp Dopamine-S.ipa pkg-linux-x64/
           chmod +x pkg-linux-x64/dopamine-s-linux pkg-linux-x64/cai-dopamine-s.sh
           ./pkg-linux-x64/dopamine-s-linux --self-test
-          (cd pkg-linux-x64 && sha256sum dopamine-s-linux cai-dopamine-s.sh README-VI.txt Dopamine-S.ipa > SHA256SUMS.txt)
+          (cd pkg-linux-x64 && sha256sum dopamine-s-linux cai-dopamine-s.sh README-VI.txt Loopback.conf Dopamine-S.ipa > SHA256SUMS.txt)
           tar -czf dopamine-s-linux-x86_64.tar.gz -C pkg-linux-x64 .
       - uses: actions/upload-artifact@v4
         with:
@@ -286,10 +290,11 @@ jobs:
           cp installer/target/release/dopamine-s-installer pkg-linux-arm64/dopamine-s-linux
           cp installer/linux/cai-dopamine-s.sh pkg-linux-arm64/
           cp installer/linux/README-VI.txt pkg-linux-arm64/
+          cp profiles/Loopback.conf pkg-linux-arm64/
           cp Dopamine-S.ipa pkg-linux-arm64/
           chmod +x pkg-linux-arm64/dopamine-s-linux pkg-linux-arm64/cai-dopamine-s.sh
           ./pkg-linux-arm64/dopamine-s-linux --self-test
-          (cd pkg-linux-arm64 && sha256sum dopamine-s-linux cai-dopamine-s.sh README-VI.txt Dopamine-S.ipa > SHA256SUMS.txt)
+          (cd pkg-linux-arm64 && sha256sum dopamine-s-linux cai-dopamine-s.sh README-VI.txt Loopback.conf Dopamine-S.ipa > SHA256SUMS.txt)
           tar -czf dopamine-s-linux-aarch64.tar.gz -C pkg-linux-arm64 .
       - uses: actions/upload-artifact@v4
         with:
@@ -325,13 +330,14 @@ jobs:
             dopamine-s-linux-x86_64.tar.gz
             dopamine-s-linux-aarch64.tar.gz
             SHA256SUMS.txt
-      - name: Publish GitHub Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release (tags or reuse_ipa_tag dispatch)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.reuse_ipa_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          REL_TAG: ${{ inputs.reuse_ipa_tag || github.ref_name }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
+          if gh release view "${REL_TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${REL_TAG}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S.ipa \
               Dopamine-S.tipa \
               dopamine-s-windows.zip \
@@ -341,7 +347,7 @@ jobs:
               SHA256SUMS.txt \
               --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
+            gh release create "${REL_TAG}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S.ipa \
               Dopamine-S.tipa \
               dopamine-s-windows.zip \
@@ -349,9 +355,9 @@ jobs:
               dopamine-s-linux-x86_64.tar.gz \
               dopamine-s-linux-aarch64.tar.gz \
               SHA256SUMS.txt \
-              --title "Dopamine-S ${GITHUB_REF_NAME} (Rootless + RootHide · WireGuard Local Loopback 127.0.0.1:51820)" \
+              --title "Dopamine-S ${REL_TAG} (Rootless + RootHide · WireGuard Local Loopback 127.0.0.1:51820)" \
               --generate-notes \
-            || gh release upload "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
+            || gh release upload "${REL_TAG}" -R "${GITHUB_REPOSITORY}" \
               Dopamine-S.ipa \
               Dopamine-S.tipa \
               dopamine-s-windows.zip \

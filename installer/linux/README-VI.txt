@@ -1,4 +1,4 @@
-=== HƯỚNG DẪN CÀI ĐẶT DOPAMINE-S TRÊN LINUX ===
+=== HƯỚNG DẪN CÀI ĐẶT DOPAMINE-S / DOPAMINE-RH TRÊN LINUX ===
 
 1. Cài và chạy usbmuxd:
    - Ubuntu / Debian: sudo apt update && sudo apt install -y usbmuxd libimobiledevice-utils && sudo systemctl start usbmuxd
@@ -10,8 +10,9 @@
    ./cai-dopamine-s.sh
    - Hoặc ký bằng .p12:
      ./dopamine-s-linux --p12 cert.p12 --profile app.mobileprovision ./Dopamine-S.ipa
-4. Sau khi cài xong:
+4. Sau khi cài xong (tự gia hạn 7 ngày bằng WireGuard — 0 cần VPS):
    - Vào Cài đặt > Cài đặt chung > Quản lý VPN & Thiết bị > Tin cậy chứng chỉ.
-   - Tải Karing miễn phí từ App Store (iOS 15.0+, thay thế LocalDevVPN):
-     https://apps.apple.com/app/id6472431552
-   - Mở Dopamine-S / Dopamine-RH > mục "Tự gia hạn (7 ngày)" > bấm "Nạp file cấu hình 1 chạm vào Karing" (tắt Chế độ người mới > TUN > Địa chỉ Loopback: 10.7.0.1) rồi đăng nhập đúng Apple ID vừa cài.
+   - Tải WireGuard chính chủ miễn phí từ App Store (iOS 15.0+):
+     https://apps.apple.com/app/id1441195209
+   - Mở Dopamine-S / Dopamine-RH > mục "Tự gia hạn (7 ngày)" > bấm "Xuất & Thiết lập Loopback.conf cho WireGuard (0 cần VPS)" (hoặc nhập file Loopback.conf đi kèm trong gói này vào WireGuard) > bật công tắc Loopback trong WireGuard.
+   - Đăng nhập đúng Apple ID vừa cài để tự gia hạn hàng ngày (tự ký lại đầy đủ khi hạn gốc ≤ 3 ngày) & tự cập nhật từ GitHub.

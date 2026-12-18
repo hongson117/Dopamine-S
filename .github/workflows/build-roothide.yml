@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional release tag (e.g. v3.0.13-s11) to bake into DSReleaseTag and attach RootHide assets"
+        description: "Optional release tag (e.g. v3.0.13-s17) to bake into DSReleaseTag and attach RootHide assets"
+        required: false
+        default: ""
+      reuse_ipa_tag:
+        description: "Optional existing release tag (e.g. v3.0.13-s17) to reuse verified Dopamine-S-Roothide.ipa for fast installer-only rebuilds"
         required: false
         default: ""
   push:
@@ -40,39 +44,57 @@ jobs:
     needs: [rust-tests]
     runs-on: macos-15
     steps:
+      - name: Fast reuse verified Dopamine-S-Roothide.ipa from release tag
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ inputs.reuse_ipa_tag }}" \
+            --repo "${{ github.repository }}" \
+            -p "Dopamine-S-Roothide.ipa" -p "Dopamine-S-Roothide.tipa"
+          ls -lh Dopamine-S-Roothide.ipa Dopamine-S-Roothide.tipa
+
       - name: Xcode Setup
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
 
       - uses: actions/checkout@v4
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
 
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         with:
           targets: aarch64-apple-ios
 
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         with:
           workspaces: core
           key: ios-core-15
 
       - name: Build Rust self-renewal staticlib (iOS 15.0+)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           export IPHONEOS_DEPLOYMENT_TARGET=15.0
           cargo build --release --target aarch64-apple-ios --manifest-path core/Cargo.toml
           ls -lh core/target/aarch64-apple-ios/release/libdopamine_renew.a
 
       - name: Install Procursus (ldid, coreutils, make)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         uses: dhinakg/procursus-action@main
         with:
           packages: ldid findutils sed coreutils make
 
       - name: Install GNU Make & libarchive
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           brew install make libarchive
           echo "PATH=$(brew --prefix make)/libexec/gnubin:$PATH" >> $GITHUB_ENV
 
       - name: Clone pinned upstream roothide/Dopamine-roothide 3.0.13-30
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           git clone --recursive https://github.com/roothide/Dopamine-roothide.git upstream/Dopamine-roothide
           cd upstream/Dopamine-roothide
@@ -80,6 +102,7 @@ jobs:
           git submodule update --init --recursive
 
       - name: Install roothide/theos + iPhoneOS16.5 SDK
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           set -x
           export THEOS="${GITHUB_WORKSPACE}/theos"
@@ -92,6 +115,7 @@ jobs:
           ls -la "$THEOS/sdks"
 
       - name: Build and install trustcache
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           git clone https://github.com/CRKatri/trustcache /tmp/trustcache
           cd /tmp/trustcache
@@ -101,6 +125,7 @@ jobs:
           sudo cp trustcache /opt/procursus/bin/
 
       - name: Apply Dopamine-S RootHide patch (pure UIKit + libdopamine_renew.a)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           TAG_ARG="${{ inputs.release_tag || github.ref_name }}"
           if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s17"; fi
@@ -112,6 +137,7 @@ jobs:
             --release-tag "${TAG_ARG}"
 
       - name: Build Dopamine-S-Roothide.ipa & .tipa
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           set -x
           export THEOS="${GITHUB_WORKSPACE}/theos"
@@ -122,6 +148,7 @@ jobs:
           cp "Application/Dopamine-roothide-${APP_VERSION}.tipa" "${GITHUB_WORKSPACE}/Dopamine-S-Roothide.tipa"
 
       - name: Verify Dopamine-S-Roothide.ipa (iOS 15.0, iPhone+iPad, 9 exploits + RootHide artifacts)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           python3 scripts/verify_ipa.py --variant roothide Dopamine-S-Roothide.ipa
           unzip -q -o Dopamine-S-Roothide.ipa -d /tmp/verify-rh-ipa
@@ -156,7 +183,9 @@ jobs:
           $pkg = New-Item -ItemType Directory -Force -Path "pkg-win-rh"
           Copy-Item installer/target/release/dopamine-s-installer.exe (Join-Path $pkg "dopamine-s-win.exe")
           Copy-Item installer/windows/Cai-Dopamine-RH.bat $pkg
+          Copy-Item installer/windows/Fix-Lockdown-Windows.bat $pkg
           Copy-Item installer/windows/README-VI.txt $pkg
+          Copy-Item profiles/Loopback.conf $pkg
           Copy-Item Dopamine-S-Roothide.ipa $pkg
           $rows = Get-ChildItem -LiteralPath $pkg -File | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
           [IO.File]::WriteAllLines((Join-Path $pkg 'SHA256SUMS.txt'), $rows, [Text.UTF8Encoding]::new($false))
@@ -196,9 +225,10 @@ jobs:
           cp dopamine-s-mac pkg-mac-rh/
           cp installer/macos/Cai-Dopamine-RH.command pkg-mac-rh/
           cp installer/macos/README-VI.txt pkg-mac-rh/
+          cp profiles/Loopback.conf pkg-mac-rh/
           cp Dopamine-S-Roothide.ipa pkg-mac-rh/
           chmod +x pkg-mac-rh/Cai-Dopamine-RH.command pkg-mac-rh/dopamine-s-mac
-          (cd pkg-mac-rh && shasum -a 256 dopamine-s-mac Cai-Dopamine-RH.command README-VI.txt Dopamine-S-Roothide.ipa > SHA256SUMS.txt)
+          (cd pkg-mac-rh && shasum -a 256 dopamine-s-mac Cai-Dopamine-RH.command README-VI.txt Loopback.conf Dopamine-S-Roothide.ipa > SHA256SUMS.txt)
           (cd pkg-mac-rh && zip -r ../dopamine-s-roothide-macos-universal.zip .)
       - uses: actions/upload-artifact@v4
         with:
@@ -226,10 +256,11 @@ jobs:
           cp installer/target/release/dopamine-s-installer pkg-linux-x64-rh/dopamine-s-linux
           cp installer/linux/cai-dopamine-rh.sh pkg-linux-x64-rh/
           cp installer/linux/README-VI.txt pkg-linux-x64-rh/
+          cp profiles/Loopback.conf pkg-linux-x64-rh/
           cp Dopamine-S-Roothide.ipa pkg-linux-x64-rh/
           chmod +x pkg-linux-x64-rh/dopamine-s-linux pkg-linux-x64-rh/cai-dopamine-rh.sh
           ./pkg-linux-x64-rh/dopamine-s-linux --self-test
-          (cd pkg-linux-x64-rh && sha256sum dopamine-s-linux cai-dopamine-rh.sh README-VI.txt Dopamine-S-Roothide.ipa > SHA256SUMS.txt)
+          (cd pkg-linux-x64-rh && sha256sum dopamine-s-linux cai-dopamine-rh.sh README-VI.txt Loopback.conf Dopamine-S-Roothide.ipa > SHA256SUMS.txt)
           tar -czf dopamine-s-roothide-linux-x86_64.tar.gz -C pkg-linux-x64-rh .
       - uses: actions/upload-artifact@v4
         with:
@@ -257,10 +288,11 @@ jobs:
           cp installer/target/release/dopamine-s-installer pkg-linux-arm64-rh/dopamine-s-linux
           cp installer/linux/cai-dopamine-rh.sh pkg-linux-arm64-rh/
           cp installer/linux/README-VI.txt pkg-linux-arm64-rh/
+          cp profiles/Loopback.conf pkg-linux-arm64-rh/
           cp Dopamine-S-Roothide.ipa pkg-linux-arm64-rh/
           chmod +x pkg-linux-arm64-rh/dopamine-s-linux pkg-linux-arm64-rh/cai-dopamine-rh.sh
           ./pkg-linux-arm64-rh/dopamine-s-linux --self-test
-          (cd pkg-linux-arm64-rh && sha256sum dopamine-s-linux cai-dopamine-rh.sh README-VI.txt Dopamine-S-Roothide.ipa > SHA256SUMS.txt)
+          (cd pkg-linux-arm64-rh && sha256sum dopamine-s-linux cai-dopamine-rh.sh README-VI.txt Loopback.conf Dopamine-S-Roothide.ipa > SHA256SUMS.txt)
           tar -czf dopamine-s-roothide-linux-aarch64.tar.gz -C pkg-linux-arm64-rh .
       - uses: actions/upload-artifact@v4
         with:

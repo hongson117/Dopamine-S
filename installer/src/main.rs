@@ -974,8 +974,8 @@ async fn main() {
     println!(
         "{}",
         tr(
-            "Bước tiếp theo trên iPhone/iPad:\n  1. Vào Cài đặt > Cài đặt chung > Quản lý VPN & Thiết bị → Tin cậy chứng chỉ Apple ID.\n  2. Cài LocalDevVPN từ App Store (hỗ trợ từ iOS 14.0+, chạy tốt trên iPhone 8 Plus iOS 16.7.12).\n  3. Mở Dopamine-S → mục 'Tự gia hạn (7 ngày)' → đăng nhập đúng Apple ID vừa cài để tự gia hạn hàng ngày!",
-            "Next steps on your iPhone/iPad:\n  1. Settings > General > VPN & Device Management -> Trust your developer certificate.\n  2. Install LocalDevVPN from the App Store (iOS 14.0+).\n  3. Open Dopamine-S -> 'Tự gia hạn (7 ngày)' -> sign in with the same Apple ID for daily renewal!"
+            "Bước tiếp theo trên iPhone/iPad:\n  1. Vào Cài đặt > Cài đặt chung > Quản lý VPN & Thiết bị → Tin cậy chứng chỉ Apple ID.\n  2. Cài WireGuard chính chủ miễn phí từ App Store (iOS 15.0+, id1441195209 — 0 cần VPS).\n  3. Mở Dopamine-S / Dopamine-RH → mục 'Tự gia hạn (7 ngày)' → bấm 'Xuất & Thiết lập Loopback.conf cho WireGuard' (hoặc nạp file Loopback.conf đi kèm) → bật công tắc Loopback trong WireGuard.\n  4. Đăng nhập đúng Apple ID vừa cài trong app để tự gia hạn hàng ngày & tự ký lại đầy đủ khi ≤ 3 ngày!",
+            "Next steps on your iPhone/iPad:\n  1. Settings > General > VPN & Device Management -> Trust your developer certificate.\n  2. Install official WireGuard from the App Store (iOS 15.0+, id1441195209 — 0 VPS needed).\n  3. Open Dopamine-S / Dopamine-RH -> 'Tự gia hạn (7 ngày)' -> export Loopback.conf to WireGuard (or import the bundled Loopback.conf) and turn ON the Loopback toggle.\n  4. Sign in with the same Apple ID for daily renewal & automatic full re-sign when <= 3 days remain!"
         )
     );
 }
