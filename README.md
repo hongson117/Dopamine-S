@@ -122,22 +122,33 @@ Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s17`)](https://gith
 
 ---
 
-## Xử lý sự cố thường gặp trên Windows (`bad device` / `os error 225`)
+## Xử lý sự cố thường gặp trên Windows (`bad device` / trùng file Lockdown / `os error 225`)
 
-### 1. Lỗi `Không mở được dịch vụ truyền file AFC (Lockdown) — bad device`
-- **Nguyên nhân:** File ghép đôi cũ `C:\ProgramData\Apple\Lockdown\<UDID>.plist` bị thiếu quyền `NT AUTHORITY\LOCAL SERVICE:(F)` khiến *Apple Mobile Device Service* bị lỗi `Error 183` khi lưu file mới, sinh ra file kẹt `<UDID>.plist.tmp` song song với file `.plist` hết hiệu lực.
-- **Cách khắc phục trong 5 giây:**
-  1. Tải script **[`Fix-Lockdown-Windows.bat`](https://raw.githubusercontent.com/hongson117/Dopamine-S/main/installer/windows/Fix-Lockdown-Windows.bat)** → chuột phải chọn **Run as administrator** (bấm **Yes** trên UAC) để tự động xóa file `.plist` cũ bị kẹt, nạp `.plist.tmp` hợp lệ và cấp lại quyền `LOCAL SERVICE`.
-  2. Hoặc mở **PowerShell (Run as administrator)** chạy thủ công:
-     ```powershell
-     Get-ChildItem "C:\ProgramData\Apple\Lockdown\*.plist.tmp" | ForEach-Object {
-         $target = $_.FullName -replace '\.tmp$', ''
-         if (Test-Path $target) { Remove-Item -LiteralPath $target -Force }
-         Move-Item -LiteralPath $_.FullName -Destination $target -Force
-         icacls $target /grant "NT AUTHORITY\LOCAL SERVICE:(F)"
-     }
-     ```
-  3. Chạy lại `Cai-Dopamine-S.bat` hoặc `Cai-Dopamine-RH.bat`.
+### 1. Lỗi `Không mở được dịch vụ truyền file AFC (Lockdown) — bad device` (trùng file `.plist` và `.plist.tmp`)
+- **Dấu hiệu:** Bộ cài nhận được iPhone, đăng nhập Apple ID và ký xong IPA bình thường, nhưng tới bước `Đang truyền & cài đặt Dopamine-S lên thiết bị...` thì báo `Không mở được dịch vụ truyền file AFC (Lockdown) — bad device`.
+- **Nguyên nhân:** Trong thư mục hệ thống Windows `C:\ProgramData\Apple\Lockdown\` tồn tại **2 file trùng mã UDID của iPhone/iPad**:
+  - `<UDID>.plist` *(file cũ từ lâu, chủ sở hữu `Administrators` và bị thiếu quyền `NT AUTHORITY\LOCAL SERVICE:(F)` nên không ghi đè được)*.
+  - `<UDID>.plist.tmp` *(file ghép đôi mới hợp lệ vừa tạo nhưng Apple Mobile Device Service bị lỗi `Error 183` không đổi tên đè lên file cũ được)*.
+  - Do đó `usbmuxd` vẫn đọc nhầm file `.plist` cũ hết hiệu lực và iPhone từ chối kết nối AFC.
+- **Cách xóa file cũ bị trùng (chọn 1 trong 3 cách):**
+  - **Cách 1 — Thủ công bằng File Explorer (dễ nhất, 10 giây):**
+    1. Nhấn **`Win + R`** → dán `C:\ProgramData\Apple\Lockdown` → nhấn **Enter**.
+    2. Tìm 2 file có cùng mã UDID của máy: `<UDID>.plist` *(ngày cũ)* và `<UDID>.plist.tmp` *(ngày hôm nay)*.
+    3. **Xóa file `<UDID>.plist` cũ** (bấm **Continue / Tiếp tục** khi Windows hỏi quyền Administrator).
+    4. **Đổi tên `<UDID>.plist.tmp`** bỏ đuôi `.tmp` thành **`<UDID>.plist`** *(hoặc xóa luôn cả 2 file nếu muốn rút cáp cắm lại, mở khóa iPhone và bấm **Tin cậy / Trust** từ đầu)*.
+    5. Chạy lại `Cai-Dopamine-S.bat` hoặc `Cai-Dopamine-RH.bat`.
+  - **Cách 2 — 1-click bằng script tự động (tự bật UAC, không bị lỗi đường dẫn tiếng Việt):**
+    - Tải **[`Fix-Lockdown-Windows.bat`](https://raw.githubusercontent.com/hongson117/Dopamine-S/main/installer/windows/Fix-Lockdown-Windows.bat)** → **nháy đúp** → bấm **Yes** trên hộp thoại UAC để tự xóa mọi `.plist` cũ bị kẹt, đổi tên `.plist.tmp` sang `.plist` và cấp lại quyền `LOCAL SERVICE:(F)`.
+  - **Cách 3 — Dán 1 dòng vào PowerShell (Run as administrator):**
+    ```powershell
+    Get-ChildItem "C:\ProgramData\Apple\Lockdown\*.plist.tmp" | ForEach-Object {
+        $target = $_.FullName -replace '\.tmp$', ''
+        if (Test-Path $target) { Remove-Item -LiteralPath $target -Force }
+        Move-Item -LiteralPath $_.FullName -Destination $target -Force
+        icacls $target /grant "NT AUTHORITY\LOCAL SERVICE:(F)"
+    }
+    ```
+  - Sau khi xử lý xong, chạy lại `Cai-Dopamine-S.bat` hoặc `Cai-Dopamine-RH.bat` là cài ăn ngay.
 
 ### 2. Lỗi `os error 225` (Windows Defender chặn file exploit `kfd`)
 - Tạm tắt **Real-time protection** trong *Windows Security → Virus &amp; threat protection* trong 1 phút khi chạy bộ cài USB, rồi bật lại ngay sau khi cài xong.
