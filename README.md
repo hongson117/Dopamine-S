@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s16)</strong></a>
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s17)</strong></a>
   &nbsp;•&nbsp;
   <a href="https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/Loopback.conf"><strong>📄 File WireGuard Loopback.conf</strong></a>
   &nbsp;•&nbsp;
@@ -18,9 +18,14 @@
   <a href="#hướng-dẫn-cài-đặt-nhanh-3-bước">Hướng dẫn cài nhanh</a>
   &nbsp;•&nbsp;
   <a href="#tự-gia-hạn-7-ngày-không-cần-máy-tính-wireguard-0-cần-vps">Tự gia hạn bằng WireGuard</a>
+  &nbsp;•&nbsp;
+  <a href="#xử-lý-sự-cố-thường-gặp-trên-windows-bad-device--os-error-225">Sửa lỗi Windows</a>
 </p>
 
-> 🔔 **Cập nhật lớn (`v3.0.13-s16` — Tháng 12/2026):** Sau đợt Apple gỡ `LocalDevVPN` &amp; `Open Minis` khỏi App Store và buộc `sing-box` bỏ loopback, **Dopamine-S &amp; Dopamine-RH `v3.0.13-s16`** đã loại bỏ hoàn toàn `sing-box` / app trung gian và tích hợp thẳng **bộ phản xạ WireGuard cục bộ `127.0.0.1:51820`** vào trong lõi app — chạy **100% offline ngay trên iPhone (`<1 ms`), 0 cần thuê VPS**, chỉ dùng duy nhất app **[WireGuard chính chủ miễn phí trên App Store (`id1441195209`)](https://apps.apple.com/app/id1441195209)** (vẫn tự nhận ưu tiên **`LocalDevVPN › WireGuard`** nếu máy còn cài sẵn LocalDevVPN cũ).
+> 🔔 **Cập nhật quan trọng (`v3.0.13-s17` — Tháng 12/2026):** Sửa triệt để lỗi **"ký hàng ngày nhưng hết 7 ngày vẫn văng app"** và lỗi mất kết nối WireGuard khi chạy nền trên iOS 15–16:
+> 1. **Gắn đủ App Group &amp; kiểm định Entitlement trước khi `misagent` cài đè:** Bắt buộc gọi `ensure_app_group` → `ensure_group_feature` → `assign_app_group` và đối chiếu 100% `Entitlements` + `ProvisionedDevices` (UDID) trước khi cài profile nhanh (tránh thiếu `com.apple.security.application-groups` khiến AMFI từ chối sau 7 ngày).
+> 2. **Bảo chứng 2 lớp cho `embedded.mobileprovision`:** Tự động ký lại đầy đủ + cài đè (`installation_proxy` Upgrade ~23s) ngay khi hạn gốc `embedded.mobileprovision` trong `.app` còn **`≤ 3 ngày`** — đảm bảo chứng chỉ gốc luôn được làm mới về tròn 7 ngày trước hạn tới 72 giờ.
+> 3. **Rebind đồng bộ WireGuard `127.0.0.1:51820` + retry 4 lần khi tỉnh nền:** Khắc phục tình trạng iOS thu hồi socket UDP khi app ngủ nền gây lỗi `[TCP connect lỗi]` trên `10.7.0.1:62078`, đồng thời sửa crash AutoLayout luồng nền và tự dọn rác `.ipa` cũ trong `/tmp`.
 
 ---
 
@@ -53,9 +58,9 @@ Theo đúng phạm vi hỗ trợ của `opa334/Dopamine 3.0.13`:
 
 ---
 
-## Tải về bản phát hành mới nhất (`v3.0.13-s16`)
+## Tải về bản phát hành mới nhất (`v3.0.13-s17`)
 
-Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s16`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
+Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s17`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
 
 ### Nhánh 1 — `Dopamine-S` (Rootless · `opa334/Dopamine 3.0.13`)
 | Hệ điều hành / Gói | File cần tải | Cách chạy |
@@ -111,10 +116,37 @@ Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s16`)](https://gith
    - Tác vụ 2: **Đợi** `2 giây` → **Mở URL**: `dopamine-s://refresh` *(bản Rootless)* hoặc `dopamine-s-rh://refresh` *(bản RootHide)*
    - Tác vụ 3 *(tùy chọn)*: **Đợi** `8 giây` → **Đặt VPN** → Ngắt kết nối.
 
+### Quy trình gia hạn 2 lớp tự động từ `v3.0.13-s17`
+- **Ngày 1 – 3 (`embedded.mobileprovision > 3 ngày`):** Tự gắn App Group (`group.<bundle_id>`), tải profile mới, kiểm định khớp 100% `Entitlements` + `UDID` rồi cập nhật nhanh qua `misagent` (~2 giây, không đóng app).
+- **Ngày 4 trở đi (`embedded.mobileprovision ≤ 3 ngày`):** Tự động nâng cấp lên **ký lại đầy đủ &amp; cài đè (`installation_proxy` Upgrade ~23 giây)** để làm mới trực tiếp `embedded.mobileprovision` bên trong `.app` về tròn **7 ngày** — loại bỏ hoàn toàn nguy cơ văng app sau 7 ngày kể cả khi khởi động lại máy để jailbreak lại.
+
+---
+
+## Xử lý sự cố thường gặp trên Windows (`bad device` / `os error 225`)
+
+### 1. Lỗi `Không mở được dịch vụ truyền file AFC (Lockdown) — bad device`
+- **Nguyên nhân:** File ghép đôi cũ `C:\ProgramData\Apple\Lockdown\<UDID>.plist` bị thiếu quyền `NT AUTHORITY\LOCAL SERVICE:(F)` khiến *Apple Mobile Device Service* bị lỗi `Error 183` khi lưu file mới, sinh ra file kẹt `<UDID>.plist.tmp` song song với file `.plist` hết hiệu lực.
+- **Cách khắc phục trong 5 giây:**
+  1. Tải script **[`Fix-Lockdown-Windows.bat`](https://raw.githubusercontent.com/hongson117/Dopamine-S/main/installer/windows/Fix-Lockdown-Windows.bat)** → chuột phải chọn **Run as administrator** (bấm **Yes** trên UAC) để tự động xóa file `.plist` cũ bị kẹt, nạp `.plist.tmp` hợp lệ và cấp lại quyền `LOCAL SERVICE`.
+  2. Hoặc mở **PowerShell (Run as administrator)** chạy thủ công:
+     ```powershell
+     Get-ChildItem "C:\ProgramData\Apple\Lockdown\*.plist.tmp" | ForEach-Object {
+         $target = $_.FullName -replace '\.tmp$', ''
+         if (Test-Path $target) { Remove-Item -LiteralPath $target -Force }
+         Move-Item -LiteralPath $_.FullName -Destination $target -Force
+         icacls $target /grant "NT AUTHORITY\LOCAL SERVICE:(F)"
+     }
+     ```
+  3. Chạy lại `Cai-Dopamine-S.bat` hoặc `Cai-Dopamine-RH.bat`.
+
+### 2. Lỗi `os error 225` (Windows Defender chặn file exploit `kfd`)
+- Tạm tắt **Real-time protection** trong *Windows Security → Virus &amp; threat protection* trong 1 phút khi chạy bộ cài USB, rồi bật lại ngay sau khi cài xong.
+
 ---
 
 ## Lịch sử cập nhật gần nhất
 
+- **`v3.0.13-s17`:** Sửa triệt để lỗi hết 7 ngày vẫn out (`ensure_app_group` + kiểm định `Entitlements` + tự ký lại đầy đủ khi `embedded.mobileprovision ≤ 3 ngày`), rebind đồng bộ WireGuard `127.0.0.1:51820` + retry 4 lần trên `utun*`, khóa UIKit main-thread (sửa crash AutoLayout nền), tự dọn rác `/tmp` và bổ sung script `Fix-Lockdown-Windows.bat`.
 - **`v3.0.13-s16`:** Luôn hiển thị nút **Xuất &amp; Thiết lập `Loopback.conf` cho WireGuard (0 cần VPS)** (mở menu chia sẻ `.conf`, sao chép cấu hình và link App Store — khắc phục việc WireGuard chính chủ không đăng ký URL scheme `wireguard://`).
 - **`v3.0.13-s15`:** Gỡ sạch `sing-box` và `Karing`, giữ duy nhất **`LocalDevVPN › WireGuard`** kèm bộ phản xạ WireGuard cục bộ `127.0.0.1:51820` (`wg_loopback.rs`) và hướng dẫn cài qua `a-Shell mini` cho iOS 27+.
 - **`v3.0.13-s11` – `s13`:** Bổ sung tự cập nhật 1 chạm trực tiếp từ GitHub (kiểm tra SHA-256 + tự ký cài đè), tinh chỉnh UI và nâng cấp hệ thống kiểm tra phiên bản tự động.
