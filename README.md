@@ -103,7 +103,7 @@ Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s17`)](https://gith
 
 ## Tự gia hạn 7 ngày không cần máy tính (WireGuard · 0 cần VPS)
 
-1. Tải miễn phí app **[WireGuard chính chủ trên App Store (`id1441195209`)](https://apps.apple.com/app/id1441195209)** (hỗ trợ từ iOS 15.0+). *(Nếu trên máy vẫn còn cài sẵn `LocalDevVPN` cũ thì app vẫn tự nhận ưu tiên `LocalDevVPN › WireGuard` bình thường).*
+1. Tải miễn phí app **[WireGuard chính chủ trên App Store (`id1441195209`)](https://apps.apple.com/app/id1441195209)** (hỗ trợ từ iOS 15.0+, 0 cần VPS — không dùng LocalDevVPN cũ nữa).
 2. Mở **`Dopamine-S`** (hoặc **`Dopamine-RH`**) → vào mục **Tự gia hạn**:
    - Kiểm tra dòng xanh **`WireGuard cục bộ (127.0.0.1:51820): Đang sẵn sàng · 0 cần VPS`**.
    - Nếu cài ban đầu từ nguồn ngoài chưa có file ghép nối, bấm **Nhập file ghép nối (`pairing.plist`)** để chọn file `.mobiledevicepairing` / `pairingFile.plist` trong app Tệp (hoặc chạy phím `2` `--pair-only` qua cáp USB 5 giây).
@@ -112,7 +112,7 @@ Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s17`)](https://gith
 4. Mở **WireGuard** bật công tắc **`Loopback`** → quay lại **Dopamine** bấm **Kiểm tra kết nối 10.7.0.1** và **Gia hạn ngay (+7 ngày)** (~2 giây).
    - **Mẹo nhỏ:** Nếu máy có cài **SideStore** đang chạy nền, hãy vuốt đóng SideStore trước để nhả cổng UDP `51820` cho bộ phản xạ nội bộ.
 5. *(Khuyên dùng)* Tạo **Tự động hóa hàng ngày** trong ứng dụng **Phím tắt (Shortcuts)** của iOS (chọn khung giờ cố định, bật *Chạy ngay lập tức*):
-   - Tác vụ 1: **Đặt VPN** → Kết nối **WireGuard (`Loopback`)** *(hoặc Mở URL `localdevvpn://enable?scheme=dopamine-s` nếu còn dùng LocalDevVPN)*
+   - Tác vụ 1: **Đặt VPN** → Kết nối **WireGuard (`Loopback`)**
    - Tác vụ 2: **Đợi** `2 giây` → **Mở URL**: `dopamine-s://refresh` *(bản Rootless)* hoặc `dopamine-s-rh://refresh` *(bản RootHide)*
    - Tác vụ 3 *(tùy chọn)*: **Đợi** `8 giây` → **Đặt VPN** → Ngắt kết nối.
 
