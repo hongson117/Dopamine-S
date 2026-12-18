@@ -8,6 +8,7 @@ use isideload::anisette::remote_v3::RemoteV3AnisetteProvider;
 use isideload::auth::apple_account::{
     AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse,
 };
+use isideload::dev::app_groups::AppGroupsApi;
 use isideload::dev::app_ids::{AppId, AppIdsApi};
 use isideload::dev::certificates::DevelopmentCertificate;
 use isideload::dev::developer_session::DeveloperSession;
@@ -151,6 +152,7 @@ async fn host_device_op(req: &Value, op_ctx: &Arc<OpContext>) -> Result<Value, O
             "Chưa có file ghép nối (pairing.plist). Hãy chạy bộ cài USB 1 lần trên máy tính.",
         ));
     }
+    let _ = tokio::task::spawn_blocking(crate::wg_loopback::ensure_bound_fresh).await;
     let info = op_ctx
         .run_bounded(async {
             crate::host_device::get_device_info(&host, &pairing_path)
@@ -483,6 +485,112 @@ fn profile_matches_cert(profile: &ParsedProfile, cert_der: &[u8], pub_key_der: O
     false
 }
 
+fn entitlement_value_covers(req_val: &plist::Value, cand_val: &plist::Value) -> bool {
+    match (req_val, cand_val) {
+        (plist::Value::Array(req_arr), plist::Value::Array(cand_arr)) => req_arr.iter().all(|item| {
+            let Some(req_s) = item.as_string() else {
+                return cand_arr.contains(item);
+            };
+            cand_arr.iter().any(|c| {
+                let Some(cs) = c.as_string() else {
+                    return false;
+                };
+                if cs == req_s || cs == "*" {
+                    return true;
+                }
+                if let Some(prefix) = cs.strip_suffix('*') {
+                    return req_s.starts_with(prefix);
+                }
+                false
+            })
+        }),
+        (plist::Value::String(req_s), plist::Value::String(cand_s)) => {
+            if cand_s == req_s || cand_s == "*" {
+                return true;
+            }
+            if let Some(prefix) = cand_s.strip_suffix('*') {
+                return req_s.starts_with(prefix);
+            }
+            false
+        }
+        _ => req_val == cand_val,
+    }
+}
+
+/// Verifies that a newly downloaded `misagent` provisioning profile strictly authorizes every
+/// entitlement required by the running app's `embedded.mobileprovision`, targets this device UDID,
+/// and has fresh expiry (> 5 days). Prevents AMFI from rejecting the app after 7 days when a
+/// portal profile omits `com.apple.security.application-groups` or another required entitlement.
+fn profile_covers_required_entitlements(
+    candidate: &ParsedProfile,
+    embedded: &ParsedProfile,
+    udid: &str,
+    now_unix: i64,
+) -> Result<(), String> {
+    if candidate.application_identifier.is_empty()
+        || candidate.application_identifier != embedded.application_identifier
+    {
+        return Err(format!(
+            "Profile mới có application-identifier '{}' không khớp '{}'.",
+            candidate.application_identifier, embedded.application_identifier
+        ));
+    }
+    if candidate.expires_unix <= now_unix + 5 * 86400 {
+        return Err(format!(
+            "Profile mới có hạn quá ngắn (expires_unix={}, now={}).",
+            candidate.expires_unix, now_unix
+        ));
+    }
+    let provisions_all = candidate
+        .raw_plist
+        .get("ProvisionsAllDevices")
+        .and_then(|v| v.as_boolean())
+        .unwrap_or(false);
+    if !provisions_all && !udid.is_empty() {
+        let has_udid = candidate
+            .raw_plist
+            .get("ProvisionedDevices")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_string())
+                    .any(|d| d.eq_ignore_ascii_case(udid))
+            });
+        if !has_udid {
+            return Err(format!(
+                "Profile mới từ Apple không chứa UDID thiết bị ({udid})."
+            ));
+        }
+    }
+
+    if let Some(emb_ent) = embedded
+        .raw_plist
+        .get("Entitlements")
+        .and_then(|v| v.as_dictionary())
+    {
+        let Some(cand_ent) = candidate
+            .raw_plist
+            .get("Entitlements")
+            .and_then(|v| v.as_dictionary())
+        else {
+            return Err("Profile mới không có mục Entitlements.".into());
+        };
+        for (key, req_val) in emb_ent {
+            let Some(cand_val) = cand_ent.get(key) else {
+                return Err(format!(
+                    "Profile misagent mới thiếu entitlement bắt buộc '{key}' (sẽ ký lại đầy đủ để tránh lỗi AMFI)."
+                ));
+            };
+            if !entitlement_value_covers(req_val, cand_val) {
+                return Err(format!(
+                    "Profile misagent mới không phủ đủ giá trị entitlement '{key}' (sẽ ký lại đầy đủ)."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn try_fast_misagent_refresh(
     host: &str,
@@ -563,7 +671,7 @@ async fn try_fast_misagent_refresh(
         .list_app_ids(team, None)
         .await
         .map_err(|e| OpError::classify(explain("Không đọc được App ID", &e)))?;
-    let app_id: AppId = match listed
+    let mut app_id: AppId = match listed
         .app_ids
         .into_iter()
         .find(|a| a.identifier == bundle_id)
@@ -593,6 +701,39 @@ async fn try_fast_misagent_refresh(
         }
     };
 
+    // Match `isideload::sideload::sideloader` App Group binding BEFORE downloading the profile,
+    // otherwise Apple Portal omits `com.apple.security.application-groups` from the profile and
+    // iOS AMFI rejects the app as soon as the original embedded.mobileprovision expires after 7 days!
+    let group_identifier = format!("group.{bundle_id}");
+    match dev_session
+        .ensure_app_group(team, &display_name, &group_identifier, None)
+        .await
+    {
+        Ok(app_group) => {
+            if let Err(e) = app_id.ensure_group_feature(dev_session, team).await {
+                ui.diagnostic(&format!(
+                    "Cảnh báo bật APG3427HIY trên App ID: {}",
+                    explain("ensure_group_feature", &e)
+                ));
+            }
+            if let Err(e) = dev_session
+                .assign_app_group(team, &app_group, &app_id, None)
+                .await
+            {
+                ui.diagnostic(&format!(
+                    "Cảnh báo gán App Group {group_identifier}: {}",
+                    explain("assign_app_group", &e)
+                ));
+            }
+        }
+        Err(e) => {
+            ui.diagnostic(&format!(
+                "Cảnh báo kiểm tra App Group {group_identifier}: {}",
+                explain("ensure_app_group", &e)
+            ));
+        }
+    }
+
     let prof = dev_session
         .download_team_provisioning_profile(team, &app_id, Some(DeveloperDeviceType::Ios))
         .await
@@ -607,6 +748,19 @@ async fn try_fast_misagent_refresh(
         return Ok(FastOutcome::Fallback(
             "Profile mới từ Apple không chứa chứng chỉ/khóa cục bộ (sẽ ký lại đầy đủ).".into(),
         ));
+    }
+
+    let embedded_profile = std::fs::read(app_dir.join("embedded.mobileprovision"))
+        .ok()
+        .and_then(|raw| parse_mobileprovision_bytes(&raw));
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if let Some(ref emb) = embedded_profile {
+        if let Err(reason) = profile_covers_required_entitlements(&parsed, emb, udid, now_unix) {
+            return Ok(FastOutcome::Fallback(reason));
+        }
     }
 
     ui.progress("Đang mở misagent kiểm tra profile hiện có…", Some(0.66));
@@ -707,9 +861,15 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
 
     let running_info = inspect_bundle_profile(&app_dir);
     let running_bundle_id = running_info["bundle_id"].as_str().unwrap_or("").to_string();
+    let embedded_remaining_secs = running_info["remaining_seconds"].as_i64().unwrap_or(0);
+    let budget_secs = req
+        .get("budget_seconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let expected_team = installed_team_from_app_optional(&app_dir);
 
-    ui.progress("Đang kết nối thiết bị qua VPN 10.7.0.1…", Some(0.05));
+    ui.progress("Đang đánh thức WireGuard cục bộ & kết nối VPN 10.7.0.1…", Some(0.05));
+    let _ = tokio::task::spawn_blocking(crate::wg_loopback::ensure_bound_fresh).await;
     let dev_info = op_ctx
         .run_bounded(async {
             crate::host_device::get_device_info_basic(&host, &pairing_path)
@@ -788,7 +948,15 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         Some(PathBuf::from(&override_ipa_raw))
     };
 
-    // Fast 2-second misagent profile refresh first when staying on the same Team ID (skipped on GitHub IPA upgrade).
+    // Fast 2-second misagent profile refresh first when staying on the same Team ID (skipped on GitHub IPA upgrade,
+    // and automatically promoted to full re-sign + Upgrade whenever embedded.mobileprovision has <= 3.0 days left
+    // so iOS 15-16 never hits 7-day embedded profile expiration on reboot or AMFI re-validation!).
+    const EMBEDDED_FULL_RESIGN_THRESHOLD_SECS: i64 = 3 * 86400;
+    let embedded_needs_full_resign =
+        running_info["has_profile"].as_bool() == Some(true)
+            && embedded_remaining_secs <= EMBEDDED_FULL_RESIGN_THRESHOLD_SECS;
+    let has_budget_for_full_resign = budget_secs == 0 || budget_secs >= 45;
+
     let mut fast_fallback_reason: Option<String> = None;
     if override_ipa_path.is_some() {
         ui.diagnostic("Đang nâng cấp từ tệp IPA tải từ GitHub (bỏ qua nhánh misagent nhanh).");
@@ -797,6 +965,13 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
         let reason = format!(
             "Chuyển từ chứng chỉ/Team cũ ({old_label}) sang Apple ID miễn phí (Team {}) — tự ký bản 1-slot riêng và chuyển giao file ghép nối + khóa ký.",
             team.team_id
+        );
+        ui.diagnostic(&reason);
+        fast_fallback_reason = Some(reason);
+    } else if !force_full && embedded_needs_full_resign && has_budget_for_full_resign {
+        let rem_days = embedded_remaining_secs as f64 / 86400.0;
+        let reason = format!(
+            "embedded.mobileprovision trong .app chỉ còn {rem_days:.2} ngày (≤ 3 ngày) — tự động ký lại đầy đủ & cài đè để gia hạn trọn vẹn 7 ngày gốc."
         );
         ui.diagnostic(&reason);
         fast_fallback_reason = Some(reason);
@@ -818,9 +993,14 @@ async fn self_renew_op(req: &Value, ui: Ui, op_ctx: &Arc<OpContext>) -> Result<V
             )))
             .await?
         {
-            FastOutcome::Refreshed(v) => return Ok(v),
+            FastOutcome::Refreshed(mut v) => {
+                if embedded_needs_full_resign {
+                    v["needs_full_resign"] = json!(true);
+                }
+                return Ok(v);
+            }
             FastOutcome::Fallback(reason) => {
-                ui.diagnostic(&format!("Gia hạn nhanh chuyển sang ký lại: {reason}"));
+                ui.diagnostic(&format!("Gia hạn nhanh chuyển sang ký lại đầy đủ: {reason}"));
                 fast_fallback_reason = Some(reason);
             }
         }
@@ -1102,6 +1282,7 @@ async fn self_renew_p12_op(
     };
 
     ui.progress("Đang cài provisioning profile mới qua misagent…", Some(0.50));
+    let _ = tokio::task::spawn_blocking(crate::wg_loopback::ensure_bound_fresh).await;
     let _heartbeat_guard = if !crate::host_device::is_rp_pairing(&pairing_path) {
         op_ctx
             .run_bounded(async {
@@ -1166,5 +1347,69 @@ mod tests {
         assert!(text.contains("Mất kết nối khi gửi dữ liệu ứng dụng (AFC)"), "got: {text}");
         assert!(text.contains("AFC mk_dir"), "got: {text}");
         assert!(text.contains("connection refused"), "got: {text}");
+    }
+
+    fn sample_profile(with_app_group: bool, udid: &str, expires_unix: i64) -> ParsedProfile {
+        let mut ent = plist::Dictionary::new();
+        ent.insert(
+            "application-identifier".into(),
+            plist::Value::String("BSV5CJQF89.com.hongson117.dopamines-roothide.BSV5CJQF89".into()),
+        );
+        ent.insert(
+            "com.apple.developer.team-identifier".into(),
+            plist::Value::String("BSV5CJQF89".into()),
+        );
+        ent.insert("get-task-allow".into(), plist::Value::Boolean(true));
+        ent.insert(
+            "keychain-access-groups".into(),
+            plist::Value::Array(vec![plist::Value::String("BSV5CJQF89.*".into())]),
+        );
+        if with_app_group {
+            ent.insert(
+                "com.apple.security.application-groups".into(),
+                plist::Value::Array(vec![plist::Value::String(
+                    "group.com.hongson117.dopamines-roothide.BSV5CJQF89".into(),
+                )]),
+            );
+        }
+        let mut raw = plist::Dictionary::new();
+        raw.insert("Entitlements".into(), plist::Value::Dictionary(ent));
+        raw.insert(
+            "ProvisionedDevices".into(),
+            plist::Value::Array(vec![plist::Value::String(udid.into())]),
+        );
+        ParsedProfile {
+            uuid: "00000000-0000-0000-0000-000000000001".into(),
+            name: "iOS Team Provisioning Profile".into(),
+            team_id: "BSV5CJQF89".into(),
+            application_identifier: "BSV5CJQF89.com.hongson117.dopamines-roothide.BSV5CJQF89"
+                .into(),
+            expires_unix,
+            developer_certs_der: vec![],
+            raw_plist: raw,
+        }
+    }
+
+    #[test]
+    fn fast_misagent_rejects_profile_missing_app_group_entitlement() {
+        let now = 1_798_000_000i64;
+        let udid = "7625bba0bbeff6d3a610737706e798727fd7e512";
+        let embedded = sample_profile(true, udid, now + 2 * 86400);
+        let broken_misagent = sample_profile(false, udid, now + 7 * 86400);
+        let good_misagent = sample_profile(true, udid, now + 7 * 86400);
+        let wrong_udid = sample_profile(true, "00000000-OTHER", now + 7 * 86400);
+
+        let err = profile_covers_required_entitlements(&broken_misagent, &embedded, udid, now)
+            .unwrap_err();
+        assert!(
+            err.contains("com.apple.security.application-groups"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            profile_covers_required_entitlements(&good_misagent, &embedded, udid, now).is_ok()
+        );
+        assert!(
+            profile_covers_required_entitlements(&wrong_udid, &embedded, udid, now).is_err()
+        );
     }
 }

@@ -63,12 +63,13 @@ static NSString *const kPrefAppleID             = @"ds_saved_apple_id";
 static NSString *const kPrefLastRenewUnix       = @"ds_last_renew_unix";
 static NSString *const kPrefLastRenewFast       = @"ds_last_renew_fast";
 static NSString *const kPrefLastSuccessSummary  = @"ds_last_success_summary";
-static NSString *const kPrefFastExpiresUnix     = @"ds_fast_renew_expires_unix";
+static NSString *const kPrefFastExpiresUnix     = @"ds_fast_renew_v2_expires_unix";
+static NSString *const kPrefLegacyFastExpUnix   = @"ds_fast_renew_expires_unix";
 static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
 static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
 static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
-static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s16";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s17";
 
 @implementation DORenewProfileStatus
 @end
@@ -360,10 +361,69 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 
 #pragma mark - Lifecycle, Background Tasks & URL Scheme
 
+- (void)postStatusDidChangeOnMainThread {
+    if ([NSThread isMainThread]) {
+        [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+        });
+    }
+}
+
+- (void)cleanupStaleTempArtifacts {
+    dispatch_async(self.workerQueue, ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *tmpDir = NSTemporaryDirectory();
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:tmpDir error:nil];
+        NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-3600.0];
+        NSUInteger removed = 0;
+        for (NSString *name in items) {
+            if (!([name hasPrefix:@"dopamine-s-renew-"] || [name hasPrefix:@"gh-update-"] || [name hasPrefix:@"dl-hold-"])) {
+                continue;
+            }
+            NSString *full = [tmpDir stringByAppendingPathComponent:name];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+            NSDate *mtime = attrs[NSFileModificationDate];
+            if (!mtime || [mtime compare:cutoff] == NSOrderedAscending) {
+                if ([fm removeItemAtPath:full error:nil]) {
+                    removed++;
+                }
+            }
+        }
+        if (removed > 0) {
+            [self appendLog:[NSString stringWithFormat:@"[CLEANUP] Đã dọn %lu tệp tạm IPA cũ trong /tmp.", (unsigned long)removed]];
+        }
+    });
+}
+
+- (void)reconcileEmbeddedProfileOnLaunch {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    // Discard unverified pre-s17 misagent expiry cache so an expiring embedded profile is never masked.
+    if ([ud objectForKey:kPrefLegacyFastExpUnix] != nil) {
+        [ud removeObjectForKey:kPrefLegacyFastExpUnix];
+    }
+    DORenewProfileStatus *st = [self currentProfileStatus];
+    if (st.isTrollStore || st.embeddedExpiresUnix <= 0) return;
+    int64_t inferredCreated = st.embeddedExpiresUnix - (7 * 86400);
+    if (inferredCreated > self.lastRenewedUnix + 60) {
+        self.lastRenewedUnix = inferredCreated;
+        self.lastRenewWasFast = NO;
+        self.lastSuccessSummary = [NSString stringWithFormat:@"Đã ký lại đầy đủ %@ (embedded.mobileprovision mới 7 ngày).", self.appDisplayTitle];
+        [ud setDouble:(double)inferredCreated forKey:kPrefLastRenewUnix];
+        [ud setBool:NO forKey:kPrefLastRenewFast];
+        [ud setObject:self.lastSuccessSummary forKey:kPrefLastSuccessSummary];
+        [ud setDouble:(double)st.embeddedExpiresUnix forKey:kPrefFastExpiresUnix];
+        [self appendLog:[NSString stringWithFormat:@"[OK] Xác nhận embedded.mobileprovision mới (còn %.2f ngày).", st.embeddedRemainingDays]];
+    }
+}
+
 - (void)applicationDidFinishLaunching {
     ds_init();
     [self ensureWireGuardReflector];
     [self ingestUSBStagedFilesIfNeeded];
+    [self reconcileEmbeddedProfileOnLaunch];
+    [self cleanupStaleTempArtifacts];
     [self registerBackgroundTasks];
     [self scheduleNextBackgroundCheck];
     [[UNUserNotificationCenter currentNotificationCenter]
@@ -376,6 +436,11 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
 
 - (BOOL)isAutoRenewDueForStatus:(DORenewProfileStatus *)st reason:(NSString * _Nullable * _Nullable)outReason {
     if (!st || st.isTrollStore || !st.hasProfile) return NO;
+    // CRITICAL (iOS 15-16): Never allow embedded.mobileprovision inside .app to expire even if misagent ran.
+    if (st.embeddedExpiresUnix > 0 && st.embeddedRemainingDays <= 3.0) {
+        if (outReason) *outReason = [NSString stringWithFormat:@"embedded.mobileprovision còn %.2f ngày (≤ 3 ngày) — cần ký lại đầy đủ", st.embeddedRemainingDays];
+        return YES;
+    }
     int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
     // Infer initial install time from (expiresUnix - 7 days) if lastRenewedUnix has not been recorded yet.
     int64_t effectiveLast = self.lastRenewedUnix;
@@ -386,11 +451,11 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
         NSDate *lastDate = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)effectiveLast];
         BOOL isNewCalendarDay = ![[NSCalendar currentCalendar] isDateInToday:lastDate];
         if (isNewCalendarDay && st.remainingDays < 6.85) {
-            if (outReason) *outReason = [NSString stringWithFormat:@"đã sang ngày mới (còn %.2f ngày)", st.remainingDays];
+            if (outReason) *outReason = [NSString stringWithFormat:@"đã sang ngày mới (còn %.2f ngày · embedded %.2fd)", st.remainingDays, st.embeddedRemainingDays];
             return YES;
         }
         if ((now - effectiveLast) >= 86400) {
-            if (outReason) *outReason = [NSString stringWithFormat:@"quá 24h (%.1fh, còn %.2f ngày)", (double)(now - effectiveLast) / 3600.0, st.remainingDays];
+            if (outReason) *outReason = [NSString stringWithFormat:@"quá 24h (%.1fh, còn %.2f ngày · embedded %.2fd)", (double)(now - effectiveLast) / 3600.0, st.remainingDays, st.embeddedRemainingDays];
             return YES;
         }
     }
@@ -482,12 +547,12 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     [scheduler registerForTaskWithIdentifier:ds_app_refresh_task_id()
                                   usingQueue:nil
                                launchHandler:^(__kindof BGTask * _Nonnull task) {
-        [weakSelf handleBackgroundTask:task budgetSeconds:22];
+        [weakSelf handleBackgroundTask:task budgetSeconds:24];
     }];
     [scheduler registerForTaskWithIdentifier:ds_processing_task_id()
                                   usingQueue:nil
                                launchHandler:^(__kindof BGTask * _Nonnull task) {
-        [weakSelf handleBackgroundTask:task budgetSeconds:50];
+        [weakSelf handleBackgroundTask:task budgetSeconds:90];
     }];
 }
 
@@ -506,9 +571,29 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     [[BGTaskScheduler sharedScheduler] submitTaskRequest:proc error:&procErr];
 }
 
+- (void)scheduleUrgentProcessingCheck {
+    if (!self.dailyAutoRenewEnabled) return;
+    BGProcessingTaskRequest *proc = [[BGProcessingTaskRequest alloc] initWithIdentifier:ds_processing_task_id()];
+    proc.requiresNetworkConnectivity = YES;
+    proc.requiresExternalPower = NO;
+    proc.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:60];
+    NSError *procErr = nil;
+    [[BGTaskScheduler sharedScheduler] submitTaskRequest:proc error:&procErr];
+}
+
 - (void)handleBackgroundTask:(BGTask *)task budgetSeconds:(int)budgetSeconds {
     [self scheduleNextBackgroundCheck];
     [self ingestUSBStagedFilesIfNeeded];
+    // Rebind the built-in 127.0.0.1:51820 UDP WireGuard reflector synchronously on background wake
+    // so iOS-revoked sockets from prior suspension never cause immediate TCP failures on 10.7.0.1.
+    NSDictionary *wgRes = [self invokeCoreOp:@"wg_loopback_start" payload:@{} interactive:NO];
+    BOOL wgBound = [wgRes[@"bound"] boolValue];
+    NSString *wgErr = [wgRes[@"error"] isKindOfClass:[NSString class]] ? wgRes[@"error"] : @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.wgReflectorBound = wgBound;
+        self.wgReflectorError = wgErr;
+        [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+    });
 
     DORenewProfileStatus *st = [self currentProfileStatus];
     if (st.isTrollStore || !self.dailyAutoRenewEnabled) {
@@ -520,8 +605,8 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     BOOL due = [self isAutoRenewDueForStatus:st reason:&dueReason];
     BOOL hasCreds = (self.hasPairingFile && self.savedAppleID.length > 0 && self.hasSavedPassword);
     BOOL vpnUp = [self isLoopbackVPNActive];
-    [self appendLog:[NSString stringWithFormat:@"[AUTO-BG] Tỉnh dậy (%@): due=%d (%@) vpn=%d creds=%d rem=%.2fd",
-                     task.identifier ?: @"bg", due ? 1 : 0, dueReason ?: @"chưa đến hạn", vpnUp ? 1 : 0, hasCreds ? 1 : 0, st.remainingDays]];
+    [self appendLog:[NSString stringWithFormat:@"[AUTO-BG] Tỉnh dậy (%@): due=%d (%@) vpn=%d wg=%d creds=%d rem=%.2fd emb=%.2fd",
+                     task.identifier ?: @"bg", due ? 1 : 0, dueReason ?: @"chưa đến hạn", vpnUp ? 1 : 0, wgBound ? 1 : 0, hasCreds ? 1 : 0, st.remainingDays, st.embeddedRemainingDays]];
     if (!due) {
         [task setTaskCompletedWithSuccess:YES];
         return;
@@ -903,12 +988,18 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
     int64_t embeddedExp = [res[@"expires_unix"] longLongValue];
     int64_t fastExp = (int64_t)[[NSUserDefaults standardUserDefaults] doubleForKey:kPrefFastExpiresUnix];
     int64_t effectiveExp = MAX(embeddedExp, fastExp);
+    st.embeddedExpiresUnix = embeddedExp;
     st.expiresUnix = effectiveExp;
 
     int64_t now = (int64_t)[[NSDate date] timeIntervalSince1970];
+    if (embeddedExp > 0) {
+        st.embeddedRemainingDays = MAX(0.0, (double)(embeddedExp - now) / 86400.0);
+    } else {
+        st.embeddedRemainingDays = 0.0;
+    }
     if (effectiveExp > 0) {
         st.hasProfile = YES;
-        st.isExpired = (now >= effectiveExp);
+        st.isExpired = (now >= effectiveExp) || (embeddedExp > 0 && now >= embeddedExp);
         st.remainingDays = MAX(0.0, (double)(effectiveExp - now) / 86400.0);
     }
     return st;
@@ -948,7 +1039,7 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
     [self runRenewWithInteractive:interactive
                         forceFull:forceFull
                   overrideIPAPath:nil
-                    budgetSeconds:interactive ? 240 : 45
+                    budgetSeconds:interactive ? 240 : 90
                        completion:completion];
 }
 
@@ -967,18 +1058,22 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
     NSString *password = [self readKeychainPassword] ?: @"";
     if (appleID.length == 0 || password.length == 0) {
         NSString *err = @"Chưa đăng nhập Apple ID trong mục Tự gia hạn.";
-        self.isBusy = NO;
-        self.lastError = err;
-        [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
-        if (completion) completion(NO, err);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.isBusy = NO;
+            self.lastError = err;
+            [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+            if (completion) completion(NO, err);
+        });
         return;
     }
     if (!self.hasPairingFile) {
         NSString *err = @"Chưa có file ghép nối (pairing.plist). Hãy chạy bộ cài USB 1 lần trên máy tính.";
-        self.isBusy = NO;
-        self.lastError = err;
-        [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
-        if (completion) completion(NO, err);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.isBusy = NO;
+            self.lastError = err;
+            [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+            if (completion) completion(NO, err);
+        });
         return;
     }
 
@@ -993,7 +1088,7 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
     if (!isGitHubUpgrade) {
         self.progressFraction = 0.02;
     }
-    [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+    [self postStatusDidChangeOnMainThread];
 
     NSString *bundlePath = [NSBundle mainBundle].bundlePath ?: @"";
     NSString *storageDir = [self privateStoragePath];
@@ -1021,6 +1116,7 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
         }
         BOOL ok = [res[@"ok"] boolValue];
         BOOL fast = [res[@"fast_refresh"] boolValue];
+        BOOL needsFullResign = [res[@"needs_full_resign"] boolValue];
         BOOL migrated = [res[@"migrated"] boolValue];
         BOOL transferred = [res[@"transferred_setup"] boolValue];
         NSString *newBundleID = [res[@"bundle_id"] isKindOfClass:[NSString class]] ? res[@"bundle_id"] : @"";
@@ -1061,6 +1157,10 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
                 [ud setObject:msg forKey:kPrefLastSuccessSummary];
                 if (expUnix > 0) {
                     [ud setDouble:(double)expUnix forKey:kPrefFastExpiresUnix];
+                }
+                if (needsFullResign) {
+                    [self appendLog:@"[AUTO-BG] embedded.mobileprovision ≤ 3 ngày — đặt lịch BGProcessing khẩn sau 60s để ký lại đầy đủ."];
+                    [self scheduleUrgentProcessingCheck];
                 }
             } else {
                 self.lastError = msg;

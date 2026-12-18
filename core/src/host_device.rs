@@ -157,20 +157,46 @@ impl IdeviceProvider for BoundLoopbackProvider {
         let addr = self.addr;
         let label = self.label.clone();
         let ifindex = self.utun_index;
+        let is_wg_loopback = self
+            .utun_local_ip
+            .as_deref()
+            .is_some_and(|ip| ip.starts_with("10.7."));
         Box::pin(async move {
-            let stream = tokio::time::timeout(
-                Duration::from_secs(8),
-                connect_tcp_bound(addr, port, ifindex),
-            )
-            .await
-            .map_err(|_| {
-                IdeviceError::Socket(std::io::Error::new(
+            let max_attempts: usize = if is_wg_loopback { 4 } else { 2 };
+            let mut last_err: Option<std::io::Error> = None;
+            for attempt in 0..max_attempts {
+                if attempt > 0 {
+                    if attempt == 1 && is_wg_loopback {
+                        // Rebind local UDP 127.0.0.1:51820 if iOS revoked it across background suspension,
+                        // giving WireGuard Network Extension time to finish Noise handshake re-keying.
+                        let _ = tokio::task::spawn_blocking(crate::wg_loopback::ensure_bound_fresh).await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(350 * (attempt as u64))).await;
+                }
+                match tokio::time::timeout(
+                    Duration::from_secs(4),
+                    connect_tcp_bound(addr, port, ifindex),
+                )
+                .await
+                {
+                    Ok(Ok(stream)) => return Ok(Idevice::new(Box::new(stream), label)),
+                    Ok(Err(io_err)) => {
+                        last_err = Some(io_err);
+                    }
+                    Err(_) => {
+                        last_err = Some(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!("TCP connect timed out ({addr}:{port}, ifindex={ifindex:?})"),
+                        ));
+                    }
+                }
+            }
+            Err(IdeviceError::Socket(last_err.unwrap_or_else(|| {
+                std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
-                    format!("TCP connect timed out ({addr}:{port}, ifindex={ifindex:?})"),
-                ))
-            })?
-            .map_err(IdeviceError::Socket)?;
-            Ok(Idevice::new(Box::new(stream), label))
+                    format!("TCP connect failed ({addr}:{port}, ifindex={ifindex:?})"),
+                )
+            })))
         })
     }
 
@@ -239,17 +265,17 @@ pub async fn get_device_info_lockdown(
 ) -> Result<(String, String, String), String> {
     let route = p.route_summary();
 
-    // Stage 1: TCP connect to lockdownd:62078 bound to utun
-    let mut ld = tokio::time::timeout(Duration::from_secs(9), LockdownClient::connect(p))
+    // Stage 1: TCP connect to lockdownd:62078 bound to utun (with WireGuard handshake warmup retries)
+    let mut ld = tokio::time::timeout(Duration::from_secs(18), LockdownClient::connect(p))
         .await
         .map_err(|_| {
             format!(
-                "[TCP timeout] Không tới được {route}. Kiểm tra LocalDevVPN đã bật và tắt/bật lại VPN nếu vừa đổi mạng."
+                "[TCP timeout] Không tới được {route}. Kiểm tra WireGuard (Loopback) hoặc LocalDevVPN đã bật."
             )
         })?
         .map_err(|e| {
             format!(
-                "[TCP connect lỗi] Không kết nối được {route} ({e}). Kiểm tra LocalDevVPN đã bật chưa."
+                "[TCP connect lỗi] Không kết nối được {route} ({e}). Kiểm tra WireGuard (Loopback) hoặc LocalDevVPN đã bật chưa."
             )
         })?;
 
@@ -501,7 +527,7 @@ pub async fn connect_classic_service<S: IdeviceService>(
     let route = p.route_summary();
     let svc_name = S::service_name();
 
-    let mut ld = tokio::time::timeout(Duration::from_secs(9), LockdownClient::connect(p))
+    let mut ld = tokio::time::timeout(Duration::from_secs(18), LockdownClient::connect(p))
         .await
         .map_err(|_| format!("[{label}/Lockdown TCP timeout] Không tới được {route}."))?
         .map_err(|e| format!("[{label}/Lockdown TCP lỗi] {route}: {}", fmt_idevice_err(&e)))?;
@@ -528,7 +554,7 @@ pub async fn connect_classic_service<S: IdeviceService>(
         _ => format!("{}:{port} (unbound, ssl={ssl})", p.addr),
     };
 
-    let mut dev = tokio::time::timeout(Duration::from_secs(9), p.connect(port))
+    let mut dev = tokio::time::timeout(Duration::from_secs(18), p.connect(port))
         .await
         .map_err(|_| format!("[{label}/Service TCP timeout] Không tới được {svc_route}."))?
         .map_err(|e| format!("[{label}/Service TCP lỗi] {svc_route}: {}", fmt_idevice_err(&e)))?;

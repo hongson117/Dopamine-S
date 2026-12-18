@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -746,6 +746,7 @@ impl ReflectorCore {
 pub struct ReflectorHandle {
     stop: Arc<AtomicBool>,
     rebind_requested: Arc<AtomicBool>,
+    bind_generation: Arc<AtomicU64>,
     status: Arc<Mutex<SharedStatus>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -755,6 +756,7 @@ impl ReflectorHandle {
         let bind_addr = bind_addr.to_string();
         let stop = Arc::new(AtomicBool::new(false));
         let rebind_requested = Arc::new(AtomicBool::new(false));
+        let bind_generation = Arc::new(AtomicU64::new(0));
         let status = Arc::new(Mutex::new(SharedStatus {
             bound: false,
             local_addr: None,
@@ -765,6 +767,7 @@ impl ReflectorHandle {
 
         let stop_c = stop.clone();
         let rebind_c = rebind_requested.clone();
+        let bind_gen_c = bind_generation.clone();
         let status_c = status.clone();
 
         let handle = thread::Builder::new()
@@ -777,7 +780,7 @@ impl ReflectorHandle {
                 let mut buf = [0u8; 65536];
 
                 while !stop_c.load(Ordering::Relaxed) {
-                    if rebind_c.swap(false, Ordering::Relaxed) && !bind_addr.ends_with(":0") {
+                    if rebind_c.swap(false, Ordering::AcqRel) && !bind_addr.ends_with(":0") {
                         // iOS can silently invalidate UDP sockets across background suspension; rebind cleanly
                         // while preserving active WireGuard sessions in `core`.
                         sock = None;
@@ -785,13 +788,14 @@ impl ReflectorHandle {
                     if sock.is_none() {
                         match UdpSocket::bind(&bind_addr) {
                             Ok(s) => {
-                                let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                                let _ = s.set_read_timeout(Some(Duration::from_millis(120)));
                                 let local = s.local_addr().ok();
                                 if let Ok(mut st) = status_c.lock() {
                                     st.bound = true;
                                     st.local_addr = local;
                                     st.error = None;
                                 }
+                                bind_gen_c.fetch_add(1, Ordering::Release);
                                 sock = Some(s);
                             }
                             Err(e) => {
@@ -861,13 +865,34 @@ impl ReflectorHandle {
         Self {
             stop,
             rebind_requested,
+            bind_generation,
             status,
             thread: handle,
         }
     }
 
     pub fn wake_bind(&self) {
-        self.rebind_requested.store(true, Ordering::Relaxed);
+        self.rebind_requested.store(true, Ordering::Release);
+    }
+
+    pub fn bind_generation(&self) -> u64 {
+        self.bind_generation.load(Ordering::Acquire)
+    }
+
+    pub fn wait_rebind(&self, max_wait: Duration) -> Value {
+        let prev = self.bind_generation();
+        self.wake_bind();
+        let start = Instant::now();
+        while start.elapsed() < max_wait {
+            if self.bind_generation() > prev {
+                let snap = self.snapshot();
+                if snap["bound"].as_bool() == Some(true) {
+                    return snap;
+                }
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        self.snapshot()
     }
 
     pub fn snapshot(&self) -> Value {
@@ -910,23 +935,28 @@ fn global_slot() -> &'static Mutex<Option<ReflectorHandle>> {
 pub fn start_default() -> Value {
     let mut guard = global_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref h) = *guard {
-        h.wake_bind();
-        return h.snapshot();
+        return h.wait_rebind(Duration::from_millis(450));
     }
     let handle = ReflectorHandle::spawn(DEFAULT_ADDR);
-    // Give the background thread a brief moment (up to 150ms) to bind `127.0.0.1:51820`
-    // so the initial status returned to Swift immediately reflects `bound: true`.
-    for _ in 0..15 {
+    // Give the background thread a brief moment (up to 450ms) to bind `127.0.0.1:51820`
+    // so the initial status returned to iOS / lockdown immediately reflects `bound: true`.
+    for _ in 0..30 {
         let snap = handle.snapshot();
         if snap["bound"].as_bool() == Some(true) || !snap["error"].as_str().unwrap_or("").is_empty() {
             *guard = Some(handle);
             return snap;
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(15));
     }
     let snap = handle.snapshot();
     *guard = Some(handle);
     snap
+}
+
+/// Ensures the built-in `127.0.0.1:51820` reflector is running with a freshly rebound UDP socket
+/// (required on iOS after background suspension revokes previously bound UDP sockets).
+pub fn ensure_bound_fresh() -> Value {
+    start_default()
 }
 
 pub fn stop_default() -> Value {

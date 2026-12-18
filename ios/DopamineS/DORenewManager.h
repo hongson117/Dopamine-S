@@ -14,6 +14,8 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 @property (nonatomic, assign) BOOL hasProfile;
 @property (nonatomic, assign) int64_t expiresUnix;
 @property (nonatomic, assign) double remainingDays;
+@property (nonatomic, assign) int64_t embeddedExpiresUnix;
+@property (nonatomic, assign) double embeddedRemainingDays;
 @property (nonatomic, assign) BOOL isExpired;
 @end
 

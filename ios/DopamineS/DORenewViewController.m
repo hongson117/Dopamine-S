@@ -365,6 +365,12 @@
 }
 
 - (void)refreshUI {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshUI];
+        });
+        return;
+    }
     DORenewManager *mgr = [DORenewManager sharedManager];
     DORenewProfileStatus *st = [mgr currentProfileStatus];
 
@@ -396,10 +402,17 @@
         lastRenewLine = [NSString stringWithFormat:@"Gia hạn gần nhất: %@ (%@)",
                          ts, mgr.lastRenewWasFast ? @"nhanh misagent" : @"ký lại đầy đủ"];
     }
-    self.identityDetailLabel.text = [NSString stringWithFormat:@"Bundle ID: %@\nTeam ID: %@\n%@",
+    NSString *embLine = @"";
+    if (!st.isTrollStore && st.embeddedExpiresUnix > 0) {
+        int eDays = (int)floor(st.embeddedRemainingDays);
+        int eHours = (int)floor((st.embeddedRemainingDays - eDays) * 24.0);
+        embLine = [NSString stringWithFormat:@"\nHạn gốc trong .app (embedded): %d ngày %d giờ (tự ký đầy đủ khi ≤ 3 ngày)", eDays, eHours];
+    }
+    self.identityDetailLabel.text = [NSString stringWithFormat:@"Bundle ID: %@\nTeam ID: %@\n%@%@",
                                      st.bundleID.length > 0 ? st.bundleID : @"?",
                                      st.teamID.length > 0 ? st.teamID : @"(trống)",
-                                     lastRenewLine];
+                                     lastRenewLine,
+                                     embLine];
 
     BOOL vpnUp = [mgr isLoopbackVPNActive];
     BOOL hasLocalDev = [mgr isLocalDevVPNInstalled];
