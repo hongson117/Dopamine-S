@@ -36,12 +36,13 @@ use crate::self_refresh::{
 
 const MACHINE_NAME: &str = "Dopamine-S";
 
-/// Live-verified default Anisette v3 failover list (all 5 verified HTTP 200 on /v3/client_info).
+/// Live-verified default Anisette v3 failover list (stable GSA-passing servers prioritized first).
 const DEFAULT_ANISETTE: &[&str] = &[
-    "https://ani.iloader.app",
-    "https://anisette.lillq.me",
     "https://mac-ani.jkcoxson.com",
+    "https://ani.sidestore.io",
     "https://ani.jkcoxson.com",
+    "https://anisette.lillq.me",
+    "https://ani.iloader.app",
     "https://ani.npeg.us",
 ];
 
@@ -277,6 +278,14 @@ async fn login_apple_account(
                 }
                 Err(e) => {
                     let lower = e.message.to_lowercase();
+                    if attempt == 0 && had_cached_state && lower.contains("-22406") {
+                        let _ = std::fs::remove_file(&state_file);
+                        let _ = std::fs::remove_file(&sticky_path);
+                        ui.diagnostic(&format!(
+                            "Xóa cache ani_state cũ trên {url} sau lỗi -22406 và thử lại 1 lần sạch"
+                        ));
+                        continue;
+                    }
                     if lower.contains("-22406")
                         || lower.contains("password")
                         || lower.contains("locked")

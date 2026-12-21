@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s17)</strong></a>
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s18)</strong></a>
   &nbsp;•&nbsp;
   <a href="https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/Loopback.conf"><strong>📄 File WireGuard Loopback.conf</strong></a>
   &nbsp;•&nbsp;
@@ -22,10 +22,10 @@
   <a href="#xử-lý-sự-cố-thường-gặp-trên-windows-bad-device--os-error-225">Sửa lỗi Windows</a>
 </p>
 
-> 🔔 **Cập nhật quan trọng (`v3.0.13-s17` — Tháng 12/2026):** Sửa triệt để lỗi **"ký hàng ngày nhưng hết 7 ngày vẫn văng app"** và lỗi mất kết nối WireGuard khi chạy nền trên iOS 15–16:
-> 1. **Gắn đủ App Group &amp; kiểm định Entitlement trước khi `misagent` cài đè:** Bắt buộc gọi `ensure_app_group` → `ensure_group_feature` → `assign_app_group` và đối chiếu 100% `Entitlements` + `ProvisionedDevices` (UDID) trước khi cài profile nhanh (tránh thiếu `com.apple.security.application-groups` khiến AMFI từ chối sau 7 ngày).
-> 2. **Bảo chứng 2 lớp cho `embedded.mobileprovision`:** Tự động ký lại đầy đủ + cài đè (`installation_proxy` Upgrade ~23s) ngay khi hạn gốc `embedded.mobileprovision` trong `.app` còn **`≤ 3 ngày`** — đảm bảo chứng chỉ gốc luôn được làm mới về tròn 7 ngày trước hạn tới 72 giờ.
-> 3. **Rebind đồng bộ WireGuard `127.0.0.1:51820` + retry 4 lần khi tỉnh nền:** Khắc phục tình trạng iOS thu hồi socket UDP khi app ngủ nền gây lỗi `[TCP connect lỗi]` trên `10.7.0.1:62078`, đồng thời sửa crash AutoLayout luồng nền và tự dọn rác `.ipa` cũ trong `/tmp`.
+> 🔔 **Cập nhật quan trọng (`v3.0.13-s18` — Tháng 12/2026):** Sửa lỗi GSA `resync` (`hsc 434`) & ưu tiên máy chủ Anisette ổn định, đồng thời giữ trọn gói sửa lỗi hết 7 ngày vẫn out & WireGuard chạy nền trên iOS 15–16:
+> 1. **Sửa lỗi GSA `resync` + tối ưu máy chủ Anisette (`v3.0.13-s18`):** Bước 2 (`proof login request`) sử dụng đúng `cpd` mới sau khi `resync`, ưu tiên các máy chủ Anisette ổn định (`mac-ani.jkcoxson.com` → `ani.sidestore.io` → `ani.jkcoxson.com` → `anisette.lillq.me`), và tự làm sạch `ani_state` cũ khi gặp `-22406`.
+> 2. **Gắn đủ App Group &amp; bảo chứng 2 lớp `embedded.mobileprovision ≤ 3 ngày`:** Tự gọi `ensure_app_group` → `ensure_group_feature` → `assign_app_group`, đối chiếu 100% `Entitlements` + `ProvisionedDevices` trước khi cài qua `misagent`, và tự ký lại đầy đủ + `installation_proxy` Upgrade khi `embedded.mobileprovision ≤ 3 ngày`.
+> 3. **Rebind đồng bộ WireGuard `127.0.0.1:51820` + retry 4 lần khi tỉnh nền:** Khắc phục tình trạng iOS thu hồi socket UDP khi app ngủ nền gây lỗi `[TCP connect lỗi]` trên `10.7.0.1:62078`, sửa crash AutoLayout luồng nền và tự dọn rác `.ipa` cũ trong `/tmp`.
 
 ---
 
@@ -58,9 +58,9 @@ Theo đúng phạm vi hỗ trợ của `opa334/Dopamine 3.0.13`:
 
 ---
 
-## Tải về bản phát hành mới nhất (`v3.0.13-s17`)
+## Tải về bản phát hành mới nhất (`v3.0.13-s18`)
 
-Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s17`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
+Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s18`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
 
 ### Nhánh 1 — `Dopamine-S` (Rootless · `opa334/Dopamine 3.0.13`)
 | Hệ điều hành / Gói | File cần tải | Cách chạy |
@@ -157,6 +157,7 @@ Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s17`)](https://gith
 
 ## Lịch sử cập nhật gần nhất
 
+- **`v3.0.13-s18`:** Sửa lỗi gửi nhầm `cpd` cũ sau `resync` (`hsc 434`) trong `isideload`, ưu tiên máy chủ Anisette ổn định (`mac-ani.jkcoxson.com` → `ani.sidestore.io` → `ani.jkcoxson.com` → `anisette.lillq.me`) trên cả app iOS lẫn bộ cài USB, và tự làm mới `ani_state` cũ khi gặp `-22406`.
 - **`v3.0.13-s17`:** Sửa triệt để lỗi hết 7 ngày vẫn out (`ensure_app_group` + kiểm định `Entitlements` + tự ký lại đầy đủ khi `embedded.mobileprovision ≤ 3 ngày`), rebind đồng bộ WireGuard `127.0.0.1:51820` + retry 4 lần trên `utun*`, khóa UIKit main-thread (sửa crash AutoLayout nền), tự dọn rác `/tmp` và bổ sung script `Fix-Lockdown-Windows.bat`.
 - **`v3.0.13-s16`:** Luôn hiển thị nút **Xuất &amp; Thiết lập `Loopback.conf` cho WireGuard (0 cần VPS)** (mở menu chia sẻ `.conf`, sao chép cấu hình và link App Store — khắc phục việc WireGuard chính chủ không đăng ký URL scheme `wireguard://`).
 - **`v3.0.13-s15`:** Gỡ sạch `sing-box` và `Karing`, giữ duy nhất **`LocalDevVPN › WireGuard`** kèm bộ phản xạ WireGuard cục bộ `127.0.0.1:51820` (`wg_loopback.rs`) và hướng dẫn cài qua `a-Shell mini` cho iOS 27+.
