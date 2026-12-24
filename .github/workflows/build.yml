@@ -64,6 +64,30 @@ jobs:
       - uses: actions/checkout@v4
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
 
+      - name: Install Procursus (ldid, coreutils, make)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
+        uses: dhinakg/procursus-action@main
+        with:
+          packages: ldid findutils sed coreutils make
+
+      - name: Configure Procursus GNU Make (gmake, zero Homebrew wait)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
+        run: |
+          PROCURSUS_MAKE="$(find /opt/procursus -maxdepth 3 -type f -name make 2>/dev/null | head -n 1)"
+          if [[ -z "${PROCURSUS_MAKE}" ]]; then
+            echo "ERROR: Procursus make not found!"
+            find /opt/procursus -maxdepth 3 -ls
+            exit 1
+          fi
+          echo "Found Procursus make at: ${PROCURSUS_MAKE}"
+          sudo mkdir -p /opt/procursus/bin
+          sudo ln -sf "${PROCURSUS_MAKE}" /opt/procursus/bin/gmake
+          if [[ "${PROCURSUS_MAKE}" != "/opt/procursus/bin/make" ]]; then
+            sudo ln -sf "${PROCURSUS_MAKE}" /opt/procursus/bin/make
+          fi
+          echo "PATH=/opt/procursus/bin:/opt/procursus/usr/bin:$PATH" >> $GITHUB_ENV
+          /opt/procursus/bin/gmake --version
+
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         with:
@@ -74,6 +98,7 @@ jobs:
         with:
           workspaces: core
           key: ios-core-15
+          cache-on-failure: true
 
       - name: Build Rust self-renewal staticlib (iOS 15.0+)
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
@@ -81,19 +106,6 @@ jobs:
           export IPHONEOS_DEPLOYMENT_TARGET=15.0
           cargo build --release --target aarch64-apple-ios --manifest-path core/Cargo.toml
           ls -lh core/target/aarch64-apple-ios/release/libdopamine_renew.a
-
-      - name: Install Procursus (ldid, coreutils, make)
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
-        uses: dhinakg/procursus-action@main
-        with:
-          packages: ldid findutils sed coreutils make
-
-      - name: Configure Procursus GNU Make (gmake, zero Homebrew wait)
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
-        run: |
-          sudo ln -sf /opt/procursus/bin/make /opt/procursus/bin/gmake
-          echo "PATH=/opt/procursus/bin:$PATH" >> $GITHUB_ENV
-          /opt/procursus/bin/gmake --version
 
       - name: Clone pinned upstream opa334/Dopamine 3.0.13
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
@@ -108,8 +120,8 @@ jobs:
         run: |
           BREW_PREFIX="$(brew --prefix)"
           if [[ ! -f "${BREW_PREFIX}/opt/libarchive/include/archive.h" ]]; then
-            mkdir -p "${BREW_PREFIX}/opt/libarchive/include"
-            cp -f upstream/Dopamine/BaseBin/_external/include/libarchive/archive*.h "${BREW_PREFIX}/opt/libarchive/include/"
+            mkdir -p "${BREW_PREFIX}/opt/libarchive/include" 2>/dev/null || sudo mkdir -p "${BREW_PREFIX}/opt/libarchive/include"
+            cp -f upstream/Dopamine/BaseBin/_external/include/libarchive/archive*.h "${BREW_PREFIX}/opt/libarchive/include/" 2>/dev/null || sudo cp -f upstream/Dopamine/BaseBin/_external/include/libarchive/archive*.h "${BREW_PREFIX}/opt/libarchive/include/"
           fi
           ls -la "${BREW_PREFIX}/opt/libarchive/include"
 
