@@ -43,7 +43,7 @@ jobs:
 
   build-ipa:
     needs: [rust-tests]
-    runs-on: macos-26
+    runs-on: macos-15-intel
     steps:
       - name: Fast reuse verified Dopamine-S.ipa from release tag
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '' }}
@@ -88,14 +88,12 @@ jobs:
         with:
           packages: ldid findutils sed coreutils make
 
-      - name: Install GNU Make & libarchive
+      - name: Configure Procursus GNU Make (gmake, zero Homebrew wait)
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install make libarchive
-          echo "PATH=$(brew --prefix make)/libexec/gnubin:$PATH" >> $GITHUB_ENV
+          sudo ln -sf /opt/procursus/bin/make /opt/procursus/bin/gmake
+          echo "PATH=/opt/procursus/bin:$PATH" >> $GITHUB_ENV
+          /opt/procursus/bin/gmake --version
 
       - name: Clone pinned upstream opa334/Dopamine 3.0.13
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
@@ -104,6 +102,16 @@ jobs:
           cd upstream/Dopamine
           git checkout "${DOPAMINE_UPSTREAM_COMMIT}"
           git submodule update --init --recursive
+
+      - name: Stage vendored libarchive headers for BaseBin Makefiles
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
+        run: |
+          BREW_PREFIX="$(brew --prefix)"
+          if [[ ! -f "${BREW_PREFIX}/opt/libarchive/include/archive.h" ]]; then
+            mkdir -p "${BREW_PREFIX}/opt/libarchive/include"
+            cp -f upstream/Dopamine/BaseBin/_external/include/libarchive/archive*.h "${BREW_PREFIX}/opt/libarchive/include/"
+          fi
+          ls -la "${BREW_PREFIX}/opt/libarchive/include"
 
       - name: Install Theos + iPhoneOS16.5 SDK
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
@@ -124,8 +132,9 @@ jobs:
           git clone https://github.com/CRKatri/trustcache /tmp/trustcache
           cd /tmp/trustcache
           HOST_ARCH="$(uname -m)"
-          export CFLAGS="-I$(brew --prefix openssl)/include -arch ${HOST_ARCH}"
-          export LDFLAGS="-L$(brew --prefix openssl)/lib -arch ${HOST_ARCH}"
+          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || brew --prefix openssl)"
+          export CFLAGS="-I${OPENSSL_PREFIX}/include -arch ${HOST_ARCH}"
+          export LDFLAGS="-L${OPENSSL_PREFIX}/lib -arch ${HOST_ARCH}"
           gmake -j$(sysctl -n hw.logicalcpu) OPENSSL=1
           sudo cp trustcache /opt/procursus/bin/
 
