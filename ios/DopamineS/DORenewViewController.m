@@ -250,9 +250,6 @@
     self.vpnButton = [self makeButtonWithTitle:@"Bật LocalDevVPN / WireGuard"
                                          color:[UIColor colorWithRed:0.15 green:0.46 blue:0.86 alpha:1.0]
                                         action:@selector(didTapVPNButton)];
-    UIButton *hotspotBtn = [self makeButtonWithTitle:@"Bật Điểm truy cập cá nhân (0 Wi-Fi / 0 VPN)"
-                                               color:[UIColor colorWithRed:0.12 green:0.56 blue:0.46 alpha:1.0]
-                                              action:@selector(didTapHotspotButton)];
     self.wgExportButton = [self makeButtonWithTitle:@"Xuất Loopback.conf vào WireGuard (0 cần VPS)"
                                               color:[UIColor colorWithRed:0.35 green:0.44 blue:0.82 alpha:1.0]
                                              action:@selector(didTapWireGuardExport)];
@@ -268,7 +265,6 @@
     [vpnInner addArrangedSubview:self.vpnStatusLabel];
     [vpnInner addArrangedSubview:self.wgReflectorLabel];
     [vpnInner addArrangedSubview:self.pairingStatusLabel];
-    [vpnInner addArrangedSubview:hotspotBtn];
     [vpnInner addArrangedSubview:self.vpnButton];
     [vpnInner addArrangedSubview:self.wgExportButton];
     [vpnInner addArrangedSubview:probeBtn];
@@ -629,7 +625,11 @@
         return;
     }
     if (![mgr isLoopbackVPNActive]) {
-        [mgr openLocalDevVPNOrStoreAndPendingRenew:YES];
+        if ([mgr isLocalDevVPNInstalled]) {
+            [mgr openLocalDevVPNOrStoreAndPendingRenew:YES];
+        } else {
+            [mgr openHotspotSettingsAndPendingRenew:YES];
+        }
         return;
     }
     [mgr renewNowInteractive:YES forceFullReinstall:NO completion:^(BOOL ok, NSString *message) {
@@ -642,7 +642,11 @@
     DORenewManager *mgr = [DORenewManager sharedManager];
     if (mgr.isBusy) return;
     if (![mgr isLoopbackVPNActive]) {
-        [mgr openLocalDevVPNOrStoreAndPendingRenew:YES];
+        if ([mgr isLocalDevVPNInstalled]) {
+            [mgr openLocalDevVPNOrStoreAndPendingRenew:YES];
+        } else {
+            [mgr openHotspotSettingsAndPendingRenew:YES];
+        }
         return;
     }
     [mgr renewNowInteractive:YES forceFullReinstall:YES completion:^(BOOL ok, NSString *message) {
@@ -716,14 +720,13 @@
     DORenewManager *mgr = [DORenewManager sharedManager];
     NSString *scheme = mgr.urlScheme;
     NSString *guide = [NSString stringWithFormat:
-        @"Hướng dẫn tự gia hạn hàng ngày (iOS 15–26) KHÔNG CẦN VPN · KHÔNG CẦN WI-FI (ưu tiên trực tiếp qua lo0, dự phòng WireGuard):\n\n"
-        @"Cách 1 (0 VPN khi có Wi-Fi): Chỉ cần máy đang kết nối Wi-Fi và mở %@ → app tự ký trực tiếp không cần bật VPN.\n\n"
-        @"Cách 2 (0 VPN · 0 Wi-Fi chỉ dùng 4G/5G qua Phím tắt · 100%% rảnh tay):\n"
-        @"1. Mở Phím tắt → Tự động hóa → (+) → Thời gian trong ngày (chọn \"Chạy ngay lập tức\").\n"
-        @"2. Thêm tác vụ \"Đặt Điểm truy cập cá nhân\" → Bật (không cần thiết bị khác kết nối).\n"
-        @"3. Chờ 2 giây → thêm Mở URL: %@://refresh\n"
-        @"4. Chờ 10 giây → \"Đặt Điểm truy cập cá nhân\" → Tắt.\n\n"
-        @"Cách 3 (Dự phòng WireGuard 127.0.0.1:51820 · 0 cần VPS): Xuất Loopback.conf sang WireGuard, rồi dùng tác vụ \"Đặt VPN\" → WireGuard Loopback trong Phím tắt.",
+        @"Tự động hóa 100%% (0 VPN · 0 Wi-Fi · không cần bấm tay):\n\n"
+        @"1. Tạo 1 phím tắt tên \"AutoHotspot\" trong Phím tắt (chỉ 2 dòng, dùng chung cho mọi app):\n"
+        @"   • Nếu [Đầu vào phím tắt] là \"off\" → Đặt Điểm truy cập cá nhân: Tắt\n"
+        @"   • Ngược lại → Đặt Điểm truy cập cá nhân: Bật\n"
+        @"   → Khi dùng 4G/5G và bấm Gia hạn, %@ tự chạy AutoHotspot bật Hotspot → gia hạn → tự tắt Hotspot!\n\n"
+        @"2. Tự gia hạn hàng ngày (100%% rảnh tay qua Tự động hóa Phím tắt):\n"
+        @"   • Thời gian trong ngày (Chạy ngay lập tức) → Đặt Điểm truy cập cá nhân: Bật → Chờ 2s → Mở URL: %@://refresh → Chờ 10s → Đặt Điểm truy cập cá nhân: Tắt.",
         mgr.appDisplayTitle, scheme];
     [self showAlertTitle:@"Tự động hóa hàng ngày" message:guide];
 }

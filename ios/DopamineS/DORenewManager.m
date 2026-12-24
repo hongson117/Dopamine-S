@@ -74,7 +74,8 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
 static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
 static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
-static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s20";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s21";
+static BOOL sDSAutoHotspotActivatedByApp = NO;
 
 @implementation DORenewProfileStatus
 @end
@@ -528,6 +529,46 @@ static int32_t ds_c_prompt_callback(void *ctx, const char *jsonQuestion, char *o
     if (!url) return NO;
     if (![url.scheme.lowercaseString isEqualToString:ds_url_scheme()]) return NO;
     NSString *host = url.host.lowercaseString ?: @"";
+    if ([host isEqualToString:@"done"]) {
+        return YES;
+    }
+    if ([host isEqualToString:@"hotspot-setup"]) {
+        sDSAutoHotspotActivatedByApp = NO;
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:kPrefPendingVPNRenew];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.lastError = @"Chưa có phím tắt 'AutoHotspot' (2 dòng: Nếu Đầu vào phím tắt là off → Tắt Hotspot; Ngược lại → Bật Hotspot). Tạo 1 lần trong Phím tắt để tự động hoàn toàn trên 4G/5G.";
+            [[NSNotificationCenter defaultCenter] postNotificationName:DORenewStatusDidChangeNotification object:self];
+        });
+        return YES;
+    }
+    if ([host isEqualToString:@"resume"]) {
+        [self ingestUSBStagedFilesIfNeeded];
+        [self appendLog:[NSString stringWithFormat:@"Nhận callback %@://resume từ AutoHotspot → tiếp tục gia hạn.", ds_url_scheme()]];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self renewNowInteractive:NO forceFullReinstall:NO completion:^(BOOL ok, NSString *msg) {
+                if (sDSAutoHotspotActivatedByApp) {
+                    sDSAutoHotspotActivatedByApp = NO;
+                    NSURLComponents *c = [NSURLComponents componentsWithString:@"shortcuts://x-callback-url/run-shortcut"];
+                    c.queryItems = @[
+                        [NSURLQueryItem queryItemWithName:@"name" value:@"AutoHotspot"],
+                        [NSURLQueryItem queryItemWithName:@"input" value:@"text"],
+                        [NSURLQueryItem queryItemWithName:@"text" value:@"off"],
+                        [NSURLQueryItem queryItemWithName:@"x-success" value:[NSString stringWithFormat:@"%@://done", ds_url_scheme()]],
+                    ];
+                    if (c.URL) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [[UIApplication sharedApplication] openURL:c.URL options:@{} completionHandler:nil];
+                        });
+                    }
+                }
+                [self postLocalNotificationWithTitle:ok
+                                               ? [NSString stringWithFormat:@"%@ đã gia hạn 7 ngày", self.appDisplayTitle]
+                                               : [NSString stringWithFormat:@"%@ chưa gia hạn được", self.appDisplayTitle]
+                                                body:msg];
+            }];
+        });
+        return YES;
+    }
     if ([host isEqualToString:@"refresh"] || [host isEqualToString:@"renew"]) {
         [self ingestUSBStagedFilesIfNeeded];
         [self appendLog:[NSString stringWithFormat:@"Nhận lệnh tự động hóa %@://refresh.", ds_url_scheme()]];
@@ -859,7 +900,7 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
 
 /// Clean-room zero-VPN local loopback probe (`AF_INET6` + `IPV6_V6ONLY = 0` + `IPV6_BOUND_IF = lo0`)
 /// using a locally deliverable non-loopback, non-P2P IPv4 interface (`en0` Wi-Fi or `bridge100` Personal Hotspot).
-static BOOL ds_probe_direct_lo0_pair(const char *srcIPv4, const char *dstIPv4, int timeoutMs) {
+static BOOL ds_probe_direct_lo0_pair(const char * _Nullable srcIPv4, const char *dstIPv4, int timeoutMs) {
     unsigned int lo0 = if_nametoindex("lo0");
     if (lo0 == 0) return NO;
     int fd = socket(AF_INET6, SOCK_STREAM, 0);
@@ -874,16 +915,18 @@ static BOOL ds_probe_direct_lo0_pair(const char *srcIPv4, const char *dstIPv4, i
         return NO;
     }
 
-    char mappedSrc[64] = {0};
-    snprintf(mappedSrc, sizeof(mappedSrc), "::ffff:%s", srcIPv4);
-    struct sockaddr_in6 src;
-    memset(&src, 0, sizeof(src));
-    src.sin6_len = sizeof(src);
-    src.sin6_family = AF_INET6;
-    if (inet_pton(AF_INET6, mappedSrc, &src.sin6_addr) != 1 ||
-        bind(fd, (struct sockaddr *)&src, sizeof(src)) != 0) {
-        close(fd);
-        return NO;
+    if (srcIPv4 && srcIPv4[0] != '\0') {
+        char mappedSrc[64] = {0};
+        snprintf(mappedSrc, sizeof(mappedSrc), "::ffff:%s", srcIPv4);
+        struct sockaddr_in6 src;
+        memset(&src, 0, sizeof(src));
+        src.sin6_len = sizeof(src);
+        src.sin6_family = AF_INET6;
+        if (inet_pton(AF_INET6, mappedSrc, &src.sin6_addr) != 1 ||
+            bind(fd, (struct sockaddr *)&src, sizeof(src)) != 0) {
+            close(fd);
+            return NO;
+        }
     }
 
     int flags = fcntl(fd, F_GETFL, 0);
@@ -942,7 +985,7 @@ static BOOL ds_probe_direct_local_lockdown(void) {
     for (struct ifaddrs *cur = head; cur != NULL && !ok; cur = cur->ifa_next) {
         if (!cur->ifa_name || !cur->ifa_addr || cur->ifa_addr->sa_family != AF_INET) continue;
         unsigned int fl = cur->ifa_flags;
-        if ((fl & IFF_UP) == 0 || (fl & IFF_RUNNING) == 0) continue;
+        if ((fl & IFF_UP) == 0) continue;
         if ((fl & (IFF_LOOPBACK | IFF_POINTOPOINT)) != 0) continue;
         if (strncmp(cur->ifa_name, "lo", 2) == 0 ||
             strncmp(cur->ifa_name, "pdp", 3) == 0 ||
@@ -955,7 +998,9 @@ static BOOL ds_probe_direct_local_lockdown(void) {
         char ip[NI_MAXHOST] = {0};
         if (getnameinfo(cur->ifa_addr, cur->ifa_addr->sa_len, ip, sizeof(ip), NULL, 0, NI_NUMERICHOST) != 0) continue;
         if (ip[0] == '\0' || strcmp(ip, "0.0.0.0") == 0 || strncmp(ip, "127.", 4) == 0 || strncmp(ip, "169.254.", 8) == 0) continue;
-        if (ds_probe_direct_lo0_pair(ip, ip, 120) || ds_probe_direct_lo0_pair(ip, "0.0.0.0", 120)) {
+        if (ds_probe_direct_lo0_pair(NULL, ip, 120) ||
+            ds_probe_direct_lo0_pair(ip, "0.0.0.0", 120) ||
+            ds_probe_direct_lo0_pair(ip, ip, 120)) {
             ok = YES;
         }
     }
@@ -1038,13 +1083,27 @@ static void ds_open_url_chain(NSArray<NSString *> *urls, NSUInteger idx) {
     if (triggerRenewOnReturn) {
         [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kPrefPendingVPNRenew];
     }
-    NSArray<NSString *> *urls = @[
-        @"App-Prefs:INTERNET_TETHERING",
-        @"App-Prefs:root=INTERNET_TETHERING",
-        UIApplicationOpenSettingsURLString,
+    NSURLComponents *c = [NSURLComponents componentsWithString:@"shortcuts://x-callback-url/run-shortcut"];
+    c.queryItems = @[
+        [NSURLQueryItem queryItemWithName:@"name" value:@"AutoHotspot"],
+        [NSURLQueryItem queryItemWithName:@"input" value:@"text"],
+        [NSURLQueryItem queryItemWithName:@"text" value:@"on"],
+        [NSURLQueryItem queryItemWithName:@"x-success" value:[NSString stringWithFormat:@"%@://resume", ds_url_scheme()]],
+        [NSURLQueryItem queryItemWithName:@"x-error" value:[NSString stringWithFormat:@"%@://hotspot-setup", ds_url_scheme()]],
     ];
+    NSURL *shortcutURL = c.URL;
     dispatch_async(dispatch_get_main_queue(), ^{
-        ds_open_url_chain(urls, 0);
+        if (shortcutURL) {
+            sDSAutoHotspotActivatedByApp = YES;
+            [[UIApplication sharedApplication] openURL:shortcutURL options:@{} completionHandler:^(BOOL ok) {
+                if (!ok) {
+                    sDSAutoHotspotActivatedByApp = NO;
+                    ds_open_url_chain(@[@"App-Prefs:INTERNET_TETHERING", @"App-Prefs:root=INTERNET_TETHERING", UIApplicationOpenSettingsURLString], 0);
+                }
+            }];
+            return;
+        }
+        ds_open_url_chain(@[@"App-Prefs:INTERNET_TETHERING", @"App-Prefs:root=INTERNET_TETHERING", UIApplicationOpenSettingsURLString], 0);
     });
 }
 

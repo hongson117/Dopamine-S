@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s20)</strong></a>
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s21)</strong></a>
   &nbsp;•&nbsp;
   <a href="https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/Loopback.conf"><strong>📄 File WireGuard Loopback.conf</strong></a>
   &nbsp;•&nbsp;

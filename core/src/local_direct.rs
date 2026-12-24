@@ -64,9 +64,8 @@ pub fn is_eligible_ipv4(name: &str, ip: Ipv4Addr, flags: u32) -> bool {
     const IFF_UP: u32 = 0x1;
     const IFF_LOOPBACK: u32 = 0x8;
     const IFF_POINTOPOINT: u32 = 0x10;
-    const IFF_RUNNING: u32 = 0x40;
 
-    if (flags & IFF_UP) == 0 || (flags & IFF_RUNNING) == 0 {
+    if (flags & IFF_UP) == 0 {
         return false;
     }
     if (flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) != 0 {
@@ -329,9 +328,9 @@ pub async fn connect_direct_port(
 
     let mut last_err = String::from("không có giao diện Wi-Fi (en0) hoặc Hotspot (bridge100)");
     let strategies = [
-        DirectStrategy::MappedSelfSrcBoundLo0,
-        DirectStrategy::MappedZeroSrcBoundLo0,
         DirectStrategy::MappedSelfUnboundSrcLo0,
+        DirectStrategy::MappedZeroSrcBoundLo0,
+        DirectStrategy::MappedSelfSrcBoundLo0,
     ];
 
     for iface in ifaces.iter().take(4) {
