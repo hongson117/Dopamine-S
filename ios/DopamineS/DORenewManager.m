@@ -11,9 +11,14 @@
 #import <ifaddrs.h>
 #import <netdb.h>
 #import <net/if.h>
+#import <netinet/in.h>
 #import <poll.h>
 #import <sys/socket.h>
 #import <unistd.h>
+
+#ifndef IPV6_BOUND_IF
+#define IPV6_BOUND_IF 125
+#endif
 
 NSNotificationName const DORenewStatusDidChangeNotification = @"DORenewStatusDidChangeNotification";
 
@@ -69,7 +74,7 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
 static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
 static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
-static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s18";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s19";
 
 @implementation DORenewProfileStatus
 @end
@@ -852,7 +857,122 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
     return ok;
 }
 
+/// Clean-room zero-VPN local loopback probe (`AF_INET6` + `IPV6_V6ONLY = 0` + `IPV6_BOUND_IF = lo0`)
+/// using a locally deliverable non-loopback, non-P2P IPv4 interface (`en0` Wi-Fi or `bridge100` Personal Hotspot).
+static BOOL ds_probe_direct_lo0_pair(const char *srcIPv4, const char *dstIPv4, int timeoutMs) {
+    unsigned int lo0 = if_nametoindex("lo0");
+    if (lo0 == 0) return NO;
+    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    int zero = 0;
+    if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof(zero)) != 0 ||
+        setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &lo0, sizeof(lo0)) != 0) {
+        close(fd);
+        return NO;
+    }
+
+    char mappedSrc[64] = {0};
+    snprintf(mappedSrc, sizeof(mappedSrc), "::ffff:%s", srcIPv4);
+    struct sockaddr_in6 src;
+    memset(&src, 0, sizeof(src));
+    src.sin6_len = sizeof(src);
+    src.sin6_family = AF_INET6;
+    if (inet_pton(AF_INET6, mappedSrc, &src.sin6_addr) != 1 ||
+        bind(fd, (struct sockaddr *)&src, sizeof(src)) != 0) {
+        close(fd);
+        return NO;
+    }
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    char mappedDst[64] = {0};
+    snprintf(mappedDst, sizeof(mappedDst), "::ffff:%s", dstIPv4);
+    struct sockaddr_in6 dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin6_len = sizeof(dst);
+    dst.sin6_family = AF_INET6;
+    dst.sin6_port = htons(62078);
+    if (inet_pton(AF_INET6, mappedDst, &dst.sin6_addr) != 1) {
+        close(fd);
+        return NO;
+    }
+
+    BOOL ok = NO;
+    int rc = connect(fd, (struct sockaddr *)&dst, sizeof(dst));
+    if (rc == 0 || errno == ECONNREFUSED) {
+        ok = YES;
+    } else if (errno == EINPROGRESS) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, timeoutMs) > 0) {
+            int so_err = 0;
+            socklen_t slen = sizeof(so_err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 &&
+                (so_err == 0 || so_err == ECONNREFUSED)) {
+                ok = YES;
+            }
+        }
+    }
+    close(fd);
+    return ok;
+}
+
+static BOOL ds_probe_direct_local_lockdown(void) {
+    static NSTimeInterval sLastDirectTime = 0;
+    static BOOL sLastDirectOK = NO;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if ((now - sLastDirectTime) < 2.0) {
+        return sLastDirectOK;
+    }
+
+    struct ifaddrs *head = NULL;
+    if (getifaddrs(&head) != 0 || !head) {
+        sLastDirectTime = now;
+        sLastDirectOK = NO;
+        return NO;
+    }
+
+    BOOL ok = NO;
+    for (struct ifaddrs *cur = head; cur != NULL && !ok; cur = cur->ifa_next) {
+        if (!cur->ifa_name || !cur->ifa_addr || cur->ifa_addr->sa_family != AF_INET) continue;
+        unsigned int fl = cur->ifa_flags;
+        if ((fl & IFF_UP) == 0 || (fl & IFF_RUNNING) == 0) continue;
+        if ((fl & (IFF_LOOPBACK | IFF_POINTOPOINT)) != 0) continue;
+        if (strncmp(cur->ifa_name, "lo", 2) == 0 ||
+            strncmp(cur->ifa_name, "pdp", 3) == 0 ||
+            strncmp(cur->ifa_name, "utun", 4) == 0 ||
+            strncmp(cur->ifa_name, "ipsec", 5) == 0 ||
+            strncmp(cur->ifa_name, "awdl", 4) == 0 ||
+            strncmp(cur->ifa_name, "llw", 3) == 0) {
+            continue;
+        }
+        char ip[NI_MAXHOST] = {0};
+        if (getnameinfo(cur->ifa_addr, cur->ifa_addr->sa_len, ip, sizeof(ip), NULL, 0, NI_NUMERICHOST) != 0) continue;
+        if (ip[0] == '\0' || strcmp(ip, "0.0.0.0") == 0 || strncmp(ip, "127.", 4) == 0 || strncmp(ip, "169.254.", 8) == 0) continue;
+        if (ds_probe_direct_lo0_pair(ip, ip, 120) || ds_probe_direct_lo0_pair(ip, "0.0.0.0", 120)) {
+            ok = YES;
+        }
+    }
+    freeifaddrs(head);
+    sLastDirectTime = now;
+    sLastDirectOK = ok;
+    return ok;
+}
+
+- (BOOL)isDirectLocalReachable {
+    return ds_probe_direct_local_lockdown();
+}
+
 - (BOOL)isLoopbackVPNActive {
+    if (ds_probe_direct_local_lockdown()) {
+        return YES;
+    }
     struct ifaddrs *head = NULL;
     if (getifaddrs(&head) != 0 || !head) return NO;
     BOOL foundDirect107 = NO;
@@ -891,10 +1011,41 @@ static BOOL ds_probe_tcp_loopback_fast(void) {
 }
 
 - (NSString *)activeLoopbackProviderName {
+    if (ds_probe_direct_local_lockdown()) {
+        return @"Trực tiếp (Wi-Fi / Hotspot · 0 VPN)";
+    }
     if ([self isLocalDevVPNInstalled]) {
         return @"LocalDevVPN › WireGuard";
     }
     return @"WireGuard";
+}
+
+static void ds_open_url_chain(NSArray<NSString *> *urls, NSUInteger idx) {
+    if (idx >= urls.count) return;
+    NSURL *u = [NSURL URLWithString:urls[idx]];
+    if (!u) {
+        ds_open_url_chain(urls, idx + 1);
+        return;
+    }
+    [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL ok) {
+        if (!ok) {
+            ds_open_url_chain(urls, idx + 1);
+        }
+    }];
+}
+
+- (void)openHotspotSettingsAndPendingRenew:(BOOL)triggerRenewOnReturn {
+    if (triggerRenewOnReturn) {
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kPrefPendingVPNRenew];
+    }
+    NSArray<NSString *> *urls = @[
+        @"App-Prefs:INTERNET_TETHERING",
+        @"App-Prefs:root=INTERNET_TETHERING",
+        UIApplicationOpenSettingsURLString,
+    ];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ds_open_url_chain(urls, 0);
+    });
 }
 
 - (void)ensureWireGuardReflector {

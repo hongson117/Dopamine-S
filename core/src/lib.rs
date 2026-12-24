@@ -15,6 +15,7 @@
 pub mod bridge;
 pub mod cancel;
 pub mod host_device;
+pub mod local_direct;
 pub mod ops;
 pub mod owner_setup;
 pub mod self_refresh;

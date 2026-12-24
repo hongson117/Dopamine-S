@@ -250,10 +250,13 @@
     self.vpnButton = [self makeButtonWithTitle:@"Bật LocalDevVPN / WireGuard"
                                          color:[UIColor colorWithRed:0.15 green:0.46 blue:0.86 alpha:1.0]
                                         action:@selector(didTapVPNButton)];
+    UIButton *hotspotBtn = [self makeButtonWithTitle:@"Bật Điểm truy cập cá nhân (0 Wi-Fi / 0 VPN)"
+                                               color:[UIColor colorWithRed:0.12 green:0.56 blue:0.46 alpha:1.0]
+                                              action:@selector(didTapHotspotButton)];
     self.wgExportButton = [self makeButtonWithTitle:@"Xuất Loopback.conf vào WireGuard (0 cần VPS)"
                                               color:[UIColor colorWithRed:0.35 green:0.44 blue:0.82 alpha:1.0]
                                              action:@selector(didTapWireGuardExport)];
-    UIButton *probeBtn = [self makeButtonWithTitle:@"Kiểm tra kết nối 10.7.0.1"
+    UIButton *probeBtn = [self makeButtonWithTitle:@"Kiểm tra kết nối (0 VPN / 10.7.0.1)"
                                              color:[UIColor colorWithWhite:1.0 alpha:0.13]
                                             action:@selector(didTapProbe)];
     UIButton *importPairBtn = [self makeButtonWithTitle:@"Nhập file ghép nối (pairing.plist)"
@@ -265,6 +268,7 @@
     [vpnInner addArrangedSubview:self.vpnStatusLabel];
     [vpnInner addArrangedSubview:self.wgReflectorLabel];
     [vpnInner addArrangedSubview:self.pairingStatusLabel];
+    [vpnInner addArrangedSubview:hotspotBtn];
     [vpnInner addArrangedSubview:self.vpnButton];
     [vpnInner addArrangedSubview:self.wgExportButton];
     [vpnInner addArrangedSubview:probeBtn];
@@ -414,12 +418,16 @@
                                      lastRenewLine,
                                      embLine];
 
-    BOOL vpnUp = [mgr isLoopbackVPNActive];
+    BOOL directUp = [mgr isDirectLocalReachable];
+    BOOL vpnUp = directUp || [mgr isLoopbackVPNActive];
     BOOL hasLocalDev = [mgr isLocalDevVPNInstalled];
     BOOL hasWireGuard = [mgr isWireGuardInstalled];
-    self.vpnStatusLabel.text = vpnUp
-        ? [NSString stringWithFormat:@"%@ (10.7.0.1): ĐANG BẬT ✓", mgr.activeLoopbackProviderName]
-        : [NSString stringWithFormat:@"%@ (10.7.0.1): CHƯA BẬT", mgr.activeLoopbackProviderName];
+    (void)hasWireGuard;
+    self.vpnStatusLabel.text = directUp
+        ? @"Trực tiếp (Wi-Fi / Hotspot · 0 VPN): SẴN SÀNG ✓"
+        : (vpnUp
+            ? [NSString stringWithFormat:@"%@ (10.7.0.1): ĐANG BẬT ✓", mgr.activeLoopbackProviderName]
+            : @"Chưa có Wi-Fi/Hotspot 0-VPN & VPN 10.7.0.1 đang tắt");
     self.vpnStatusLabel.textColor = vpnUp
         ? [UIColor colorWithRed:0.30 green:0.88 blue:0.56 alpha:1.0]
         : [UIColor systemOrangeColor];
@@ -512,6 +520,10 @@
 }
 
 #pragma mark - Actions
+
+- (void)didTapHotspotButton {
+    [[DORenewManager sharedManager] openHotspotSettingsAndPendingRenew:YES];
+}
 
 - (void)didTapVPNButton {
     DORenewManager *mgr = [DORenewManager sharedManager];
@@ -704,15 +716,15 @@
     DORenewManager *mgr = [DORenewManager sharedManager];
     NSString *scheme = mgr.urlScheme;
     NSString *guide = [NSString stringWithFormat:
-        @"Hướng dẫn tự gia hạn hàng ngày (iOS 15–26) chỉ dùng WireGuard chính chủ (0 cần VPS) hoặc LocalDevVPN:\n\n"
-        @"Bước 1 (Làm 1 lần với WireGuard): Tải WireGuard miễn phí trên App Store → quay lại đây bấm \"Xuất Loopback.conf vào WireGuard\" → chọn WireGuard → Lưu.\n\n"
-        @"Cách A (Mở app gia hạn nhanh): Bật Loopback trong WireGuard (hoặc nếu còn LocalDevVPN thì mở thẳng %@) → app tự gia hạn 7 ngày trong ~2 giây.\n\n"
-        @"Cách B (Tự động chạy theo giờ qua Phím tắt · iOS 15+):\n"
+        @"Hướng dẫn tự gia hạn hàng ngày (iOS 15–26) KHÔNG CẦN VPN · KHÔNG CẦN WI-FI (ưu tiên trực tiếp qua lo0, dự phòng WireGuard):\n\n"
+        @"Cách 1 (0 VPN khi có Wi-Fi): Chỉ cần máy đang kết nối Wi-Fi và mở %@ → app tự ký trực tiếp không cần bật VPN.\n\n"
+        @"Cách 2 (0 VPN · 0 Wi-Fi chỉ dùng 4G/5G qua Phím tắt · 100%% rảnh tay):\n"
         @"1. Mở Phím tắt → Tự động hóa → (+) → Thời gian trong ngày (chọn \"Chạy ngay lập tức\").\n"
-        @"2. Thêm tác vụ \"Đặt VPN\" → Kết nối: WireGuard Loopback (hoặc Mở URL: localdevvpn://enable?scheme=%@).\n"
+        @"2. Thêm tác vụ \"Đặt Điểm truy cập cá nhân\" → Bật (không cần thiết bị khác kết nối).\n"
         @"3. Chờ 2 giây → thêm Mở URL: %@://refresh\n"
-        @"4. (Tùy chọn) Chờ 8 giây → Ngắt kết nối VPN.",
-        mgr.appDisplayTitle, scheme, scheme];
+        @"4. Chờ 10 giây → \"Đặt Điểm truy cập cá nhân\" → Tắt.\n\n"
+        @"Cách 3 (Dự phòng WireGuard 127.0.0.1:51820 · 0 cần VPS): Xuất Loopback.conf sang WireGuard, rồi dùng tác vụ \"Đặt VPN\" → WireGuard Loopback trong Phím tắt.",
+        mgr.appDisplayTitle, scheme];
     [self showAlertTitle:@"Tự động hóa hàng ngày" message:guide];
 }
 

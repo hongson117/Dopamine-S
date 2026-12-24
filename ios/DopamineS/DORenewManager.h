@@ -70,11 +70,13 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 /// Read current embedded profile + last fast-renewed expiry.
 - (DORenewProfileStatus *)currentProfileStatus;
 
-/// Loopback VPN (10.7.0.1 via LocalDevVPN / WireGuard) helpers.
+/// Loopback transport (zero-VPN Wi-Fi/Hotspot lo0 priority, LocalDevVPN / WireGuard fallback) helpers.
+- (BOOL)isDirectLocalReachable;
 - (BOOL)isLoopbackVPNActive;
 - (BOOL)isLocalDevVPNInstalled;
 - (BOOL)isWireGuardInstalled;
 - (NSString *)activeLoopbackProviderName;
+- (void)openHotspotSettingsAndPendingRenew:(BOOL)triggerRenewOnReturn;
 - (void)openLocalDevVPNOrStoreAndPendingRenew:(BOOL)triggerRenewOnReturn;
 - (void)ensureWireGuardReflector;
 - (NSURL *)wireGuardLoopbackConfigFileURL;

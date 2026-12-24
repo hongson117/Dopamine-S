@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s18)</strong></a>
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s19)</strong></a>
   &nbsp;•&nbsp;
   <a href="https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/Loopback.conf"><strong>📄 File WireGuard Loopback.conf</strong></a>
   &nbsp;•&nbsp;
@@ -58,9 +58,9 @@ Theo đúng phạm vi hỗ trợ của `opa334/Dopamine 3.0.13`:
 
 ---
 
-## Tải về bản phát hành mới nhất (`v3.0.13-s18`)
+## Tải về bản phát hành mới nhất (`v3.0.13-s19`)
 
-Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s18`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
+Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s19`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
 
 ### Nhánh 1 — `Dopamine-S` (Rootless · `opa334/Dopamine 3.0.13`)
 | Hệ điều hành / Gói | File cần tải | Cách chạy |
@@ -157,6 +157,7 @@ Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s18`)](https://gith
 
 ## Lịch sử cập nhật gần nhất
 
+- **`v3.0.13-s19`:** Bổ sung **kết nối trực tiếp không cần VPN** qua `lo0` (`en0` Wi-Fi hoặc `bridge100` Điểm truy cập cá nhân — chạy được ngay cả trên 4G/5G không cần Wi-Fi khi bật Hotspot), tự động rơi về WireGuard `127.0.0.1:51820` nếu cả Wi-Fi lẫn Hotspot đều tắt.
 - **`v3.0.13-s18`:** Sửa lỗi gửi nhầm `cpd` cũ sau `resync` (`hsc 434`) trong `isideload`, ưu tiên máy chủ Anisette ổn định (`mac-ani.jkcoxson.com` → `ani.sidestore.io` → `ani.jkcoxson.com` → `anisette.lillq.me`) trên cả app iOS lẫn bộ cài USB, và tự làm mới `ani_state` cũ khi gặp `-22406`.
 - **`v3.0.13-s17`:** Sửa triệt để lỗi hết 7 ngày vẫn out (`ensure_app_group` + kiểm định `Entitlements` + tự ký lại đầy đủ khi `embedded.mobileprovision ≤ 3 ngày`), rebind đồng bộ WireGuard `127.0.0.1:51820` + retry 4 lần trên `utun*`, khóa UIKit main-thread (sửa crash AutoLayout nền), tự dọn rác `/tmp` và bổ sung script `Fix-Lockdown-Windows.bat`.
 - **`v3.0.13-s16`:** Luôn hiển thị nút **Xuất &amp; Thiết lập `Loopback.conf` cho WireGuard (0 cần VPS)** (mở menu chia sẻ `.conf`, sao chép cấu hình và link App Store — khắc phục việc WireGuard chính chủ không đăng ký URL scheme `wireguard://`).

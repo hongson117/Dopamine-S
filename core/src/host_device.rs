@@ -161,7 +161,16 @@ impl IdeviceProvider for BoundLoopbackProvider {
             .utun_local_ip
             .as_deref()
             .is_some_and(|ip| ip.starts_with("10.7."));
+        let allow_direct = addr.to_string() == DEFAULT_TUNNEL_HOST;
         Box::pin(async move {
+            // Priority 1: zero-VPN direct local loopback (`en0` Wi-Fi or `bridge100` Personal Hotspot).
+            if allow_direct {
+                if let Ok((stream, _route)) =
+                    crate::local_direct::connect_direct_port(port, Duration::from_millis(650)).await
+                {
+                    return Ok(Idevice::new(Box::new(stream), label));
+                }
+            }
             let max_attempts: usize = if is_wg_loopback { 4 } else { 2 };
             let mut last_err: Option<std::io::Error> = None;
             for attempt in 0..max_attempts {
@@ -315,7 +324,71 @@ pub async fn get_device_info_lockdown(
     Ok((if name.is_empty() { "iPhone".into() } else { name }, udid, ver))
 }
 
-async fn rp_connect(ip: IpAddr, cache: &str) -> Result<tokio::net::TcpStream, String> {
+async fn rp_connect(
+    ip: IpAddr,
+    cache: &str,
+    allow_direct: bool,
+) -> Result<(tokio::net::TcpStream, Option<crate::local_direct::DirectRoute>), String> {
+    let mut first: Vec<u16> = std::fs::read_to_string(cache)
+        .ok()
+        .and_then(|x| x.trim().parse().ok())
+        .into_iter()
+        .collect();
+    if !first.contains(&RP_PORT) {
+        first.push(RP_PORT);
+    }
+
+    // 1. Try zero-VPN direct local loopback first (Wi-Fi `en0` or Personal Hotspot `bridge100`).
+    if allow_direct {
+        for &p in &first {
+            if let Ok((s, route)) =
+                crate::local_direct::connect_direct_port(p, Duration::from_millis(450)).await
+            {
+                return Ok((s, Some(route)));
+            }
+        }
+        if let Ok((_ld, route)) =
+            crate::local_direct::connect_direct_port(LOCKDOWN_PORT, Duration::from_millis(500)).await
+        {
+            let mut found = None;
+            let mut port: u32 = 49153;
+            while port <= 65535 && found.is_none() {
+                let mut set = tokio::task::JoinSet::new();
+                for p in port..(port + 64).min(65536) {
+                    let p = p as u16;
+                    if p == LOCKDOWN_PORT {
+                        continue;
+                    }
+                    let r = route.clone();
+                    set.spawn(async move {
+                        crate::local_direct::connect_with_route(
+                            &r,
+                            p,
+                            Duration::from_millis(220),
+                        )
+                        .await
+                        .ok()
+                        .map(|s| (p, s))
+                    });
+                }
+                while let Some(res) = set.join_next().await {
+                    if let Ok(Some((p, s))) = res {
+                        if found.is_none() {
+                            found = Some((p, s));
+                        }
+                    }
+                }
+                port += 64;
+            }
+            if let Some((p, s)) = found {
+                let _ = std::fs::write(cache, p.to_string());
+                return Ok((s, Some(route)));
+            }
+        }
+    }
+
+    // 2. Fallback: WireGuard / LocalDevVPN over utun*.
+    let _ = tokio::task::spawn_blocking(crate::wg_loopback::ensure_bound_fresh).await;
     let utun_idx = find_loopback_utun("10.7.").map(|(_, idx, _)| idx);
     let try_port = |p: u16| async move {
         tokio::time::timeout(
@@ -326,17 +399,9 @@ async fn rp_connect(ip: IpAddr, cache: &str) -> Result<tokio::net::TcpStream, St
         .ok()?
         .ok()
     };
-    let mut first: Vec<u16> = std::fs::read_to_string(cache)
-        .ok()
-        .and_then(|x| x.trim().parse().ok())
-        .into_iter()
-        .collect();
-    if !first.contains(&RP_PORT) {
-        first.push(RP_PORT);
-    }
-    for p in first {
+    for &p in &first {
         if let Some(s) = try_port(p).await {
-            return Ok(s);
+            return Ok((s, None));
         }
     }
     let lockdown = tokio::time::timeout(
@@ -346,7 +411,7 @@ async fn rp_connect(ip: IpAddr, cache: &str) -> Result<tokio::net::TcpStream, St
     .await;
     if lockdown.is_err() {
         return Err(format!(
-            "Không tới được {ip} (LocalDevVPN chưa chạy). Hãy bật LocalDevVPN rồi thử lại."
+            "Không kết nối được thiết bị. Bật Wi-Fi hoặc Điểm truy cập cá nhân (0 cần VPN), hoặc bật WireGuard (Loopback · {ip}) rồi thử lại."
         ));
     }
     let mut found = None;
@@ -379,10 +444,10 @@ async fn rp_connect(ip: IpAddr, cache: &str) -> Result<tokio::net::TcpStream, St
         port += 1024;
     }
     let (p, s) = found.ok_or_else(|| {
-        format!("LocalDevVPN đang chạy nhưng không thấy cổng RemotePairing trên {ip}.")
+        format!("Đã tới được máy nhưng không thấy cổng RemotePairing trên {ip}.")
     })?;
     let _ = std::fs::write(cache, p.to_string());
-    Ok(s)
+    Ok((s, None))
 }
 
 pub async fn connect_rsd(
@@ -393,6 +458,7 @@ pub async fn connect_rsd(
     let ip: IpAddr = target
         .parse()
         .map_err(|_| format!("Địa chỉ VPN không hợp lệ: {target}"))?;
+    let allow_direct = target == DEFAULT_TUNNEL_HOST;
     let mut rpf = RpPairingFile::read_from_file(pairing_path)
         .await
         .map_err(|e| format!("Không đọc được file RPPairing: {e}"))?;
@@ -400,12 +466,13 @@ pub async fn connect_rsd(
     let had_cache = Path::new(&cache).exists();
     let utun_idx = find_loopback_utun("10.7.").map(|(_, idx, _)| idx);
     let fut = async {
-        let stream = rp_connect(ip, &cache).await?;
+        let (stream, mut direct_route) = rp_connect(ip, &cache, allow_direct).await?;
         let mut rpc = RemotePairingClient::new(RpPairingSocket::new(stream), PAIRABLE_DISPLAY_NAME);
         if let Err(first_err) = rpc.attempt_pair_verify().await {
             let _ = std::fs::remove_file(&cache);
             if had_cache {
-                let retry_stream = rp_connect(ip, &cache).await?;
+                let (retry_stream, retry_route) = rp_connect(ip, &cache, allow_direct).await?;
+                direct_route = retry_route;
                 rpc = RemotePairingClient::new(
                     RpPairingSocket::new(retry_stream),
                     PAIRABLE_DISPLAY_NAME,
@@ -425,9 +492,19 @@ pub async fn connect_rsd(
             .create_tcp_listener()
             .await
             .map_err(|e| format!("Không mở được cổng tunnel: {e}"))?;
-        let ts = connect_tcp_bound(ip, port, utun_idx)
-            .await
-            .map_err(|e| format!("Không kết nối được tunnel: {e}"))?;
+        let ts = if let Some(ref route) = direct_route {
+            match crate::local_direct::connect_with_route(route, port, Duration::from_secs(4)).await {
+                Ok(s) => s,
+                Err(_) => crate::local_direct::connect_direct_port(port, Duration::from_secs(2))
+                    .await
+                    .map(|(s, _)| s)
+                    .map_err(|e| format!("Không kết nối được tunnel trực tiếp ({}): {e}", route.describe()))?,
+            }
+        } else {
+            connect_tcp_bound(ip, port, utun_idx)
+                .await
+                .map_err(|e| format!("Không kết nối được tunnel: {e}"))?
+        };
         let tunnel = connect_tls_psk_tunnel_native(ts, rpc.encryption_key())
             .await
             .map_err(|e| format!("Tunnel TLS-PSK lỗi: {e}"))?;
