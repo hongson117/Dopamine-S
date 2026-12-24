@@ -52,7 +52,6 @@ static NSString *ds_storage_folder_name(void) {
     return ds_is_roothide_bundle() ? @"Dopamine-S-Roothide" : @"Dopamine-S";
 }
 static NSString *const kDSWireGuardStoreURL     = @"https://apps.apple.com/app/id1441195209";
-static NSString *const kDSAShellMiniStoreURL    = @"https://apps.apple.com/app/id1543537943";
 static NSString *const kDSWireGuardLoopbackConf =
     @"[Interface]\n"
     @"PrivateKey = AIIeeUDvk3NeAFJ9BWCQvPJize/9WZibMnGJ/0rt5k4=\n"
@@ -74,7 +73,7 @@ static NSString *const kPrefPendingVPNRenew     = @"ds_pending_vpn_renew";
 static NSString *const kPrefLastAutoVPNBounce   = @"ds_last_auto_vpn_bounce_unix";
 static NSString *const kPrefLastUpdateCheckUnix = @"ds_last_github_update_check_unix";
 static NSString *const kDSDefaultGitHubRepo     = @"hongson117/Dopamine-S";
-static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s21";
+static NSString *const kDSFallbackReleaseTag    = @"v3.0.13-s22";
 static BOOL sDSAutoHotspotActivatedByApp = NO;
 
 @implementation DORenewProfileStatus
@@ -1083,26 +1082,33 @@ static void ds_open_url_chain(NSArray<NSString *> *urls, NSUInteger idx) {
     if (triggerRenewOnReturn) {
         [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kPrefPendingVPNRenew];
     }
-    NSURLComponents *c = [NSURLComponents componentsWithString:@"shortcuts://x-callback-url/run-shortcut"];
-    c.queryItems = @[
-        [NSURLQueryItem queryItemWithName:@"name" value:@"AutoHotspot"],
-        [NSURLQueryItem queryItemWithName:@"input" value:@"text"],
-        [NSURLQueryItem queryItemWithName:@"text" value:@"on"],
-        [NSURLQueryItem queryItemWithName:@"x-success" value:[NSString stringWithFormat:@"%@://resume", ds_url_scheme()]],
-        [NSURLQueryItem queryItemWithName:@"x-error" value:[NSString stringWithFormat:@"%@://hotspot-setup", ds_url_scheme()]],
-    ];
-    NSURL *shortcutURL = c.URL;
+    BOOL autoHotspotEnabled = [[NSUserDefaults standardUserDefaults] boolForKey:@"autoHotspotShortcutEnabled"];
+    if (autoHotspotEnabled) {
+        NSURLComponents *c = [NSURLComponents componentsWithString:@"shortcuts://x-callback-url/run-shortcut"];
+        c.queryItems = @[
+            [NSURLQueryItem queryItemWithName:@"name" value:@"AutoHotspot"],
+            [NSURLQueryItem queryItemWithName:@"input" value:@"text"],
+            [NSURLQueryItem queryItemWithName:@"text" value:@"on"],
+            [NSURLQueryItem queryItemWithName:@"x-success" value:[NSString stringWithFormat:@"%@://resume", ds_url_scheme()]],
+            [NSURLQueryItem queryItemWithName:@"x-error" value:[NSString stringWithFormat:@"%@://hotspot-setup", ds_url_scheme()]],
+        ];
+        NSURL *shortcutURL = c.URL;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (shortcutURL) {
+                sDSAutoHotspotActivatedByApp = YES;
+                [[UIApplication sharedApplication] openURL:shortcutURL options:@{} completionHandler:^(BOOL ok) {
+                    if (!ok) {
+                        sDSAutoHotspotActivatedByApp = NO;
+                        ds_open_url_chain(@[@"App-Prefs:INTERNET_TETHERING", @"App-Prefs:root=INTERNET_TETHERING", UIApplicationOpenSettingsURLString], 0);
+                    }
+                }];
+                return;
+            }
+            ds_open_url_chain(@[@"App-Prefs:INTERNET_TETHERING", @"App-Prefs:root=INTERNET_TETHERING", UIApplicationOpenSettingsURLString], 0);
+        });
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (shortcutURL) {
-            sDSAutoHotspotActivatedByApp = YES;
-            [[UIApplication sharedApplication] openURL:shortcutURL options:@{} completionHandler:^(BOOL ok) {
-                if (!ok) {
-                    sDSAutoHotspotActivatedByApp = NO;
-                    ds_open_url_chain(@[@"App-Prefs:INTERNET_TETHERING", @"App-Prefs:root=INTERNET_TETHERING", UIApplicationOpenSettingsURLString], 0);
-                }
-            }];
-            return;
-        }
         ds_open_url_chain(@[@"App-Prefs:INTERNET_TETHERING", @"App-Prefs:root=INTERNET_TETHERING", UIApplicationOpenSettingsURLString], 0);
     });
 }
@@ -1129,11 +1135,6 @@ static void ds_open_url_chain(NSArray<NSString *> *urls, NSUInteger idx) {
 
 - (void)openWireGuardStore {
     NSURL *u = [NSURL URLWithString:kDSWireGuardStoreURL];
-    if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
-}
-
-- (void)openAShellMiniStore {
-    NSURL *u = [NSURL URLWithString:kDSAShellMiniStoreURL];
     if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
 }
 

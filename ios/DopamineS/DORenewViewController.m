@@ -259,9 +259,6 @@
     UIButton *importPairBtn = [self makeButtonWithTitle:@"Nhập file ghép nối (pairing.plist)"
                                                   color:[UIColor colorWithWhite:1.0 alpha:0.10]
                                                  action:@selector(didTapImportPairing)];
-    UIButton *aShellBtn = [self makeButtonWithTitle:@"Cài không cần PC qua a-Shell mini (iOS 27+)"
-                                              color:[UIColor colorWithWhite:1.0 alpha:0.09]
-                                             action:@selector(didTapAShellGuide)];
     [vpnInner addArrangedSubview:self.vpnStatusLabel];
     [vpnInner addArrangedSubview:self.wgReflectorLabel];
     [vpnInner addArrangedSubview:self.pairingStatusLabel];
@@ -269,7 +266,6 @@
     [vpnInner addArrangedSubview:self.wgExportButton];
     [vpnInner addArrangedSubview:probeBtn];
     [vpnInner addArrangedSubview:importPairBtn];
-    [vpnInner addArrangedSubview:aShellBtn];
     [self.stackView addArrangedSubview:vpnCard];
 
     // 4. Daily Automation & Apple ID Card
@@ -562,35 +558,6 @@
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-- (void)didTapAShellGuide {
-    DORenewManager *mgr = [DORenewManager sharedManager];
-    NSString *cmd = @"curl -fsSL https://raw.githubusercontent.com/FrizzleM/siboot/main/ashell/install.sh | sh";
-    NSString *ipaURL = [mgr latestVariantIPAURLString];
-    NSString *msg = [NSString stringWithFormat:
-        @"Cài %@ trực tiếp trên iOS 27+ không cần PC (thay Open Minis đã bị gỡ):\n\n"
-        @"1. Tải miễn phí \"a-Shell mini\" và \"WireGuard\" từ App Store.\n"
-        @"2. Mở a-Shell mini, dán lệnh:\n%@\n"
-        @"3. Chọn Install → Any IPA / Link và dán link IPA chính thức:\n%@\n\n"
-        @"(Với iOS 15–26: cài lần đầu qua bộ cài USB Windows/Mac/Linux rồi tự gia hạn trên máy bằng WireGuard cục bộ 127.0.0.1:51820 hoặc LocalDevVPN.)",
-        mgr.appDisplayTitle, cmd, ipaURL];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Cài qua a-Shell mini (iOS 27+)"
-                                                                message:msg
-                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Sao chép lệnh a-Shell mini" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [UIPasteboard generalPasteboard].string = cmd;
-        self.progressLabel.text = @"Đã sao chép lệnh a-Shell mini.";
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Sao chép link IPA" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [UIPasteboard generalPasteboard].string = ipaURL;
-        self.progressLabel.text = @"Đã sao chép link IPA mới nhất.";
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Tải a-Shell mini (App Store)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [mgr openAShellMiniStore];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
 - (void)didTapProbe {
     self.progressLabel.text = @"Đang kiểm tra 10.7.0.1…";
     [[DORenewManager sharedManager] probeDeviceWithCompletion:^(BOOL ok, NSString *message) {
@@ -720,14 +687,12 @@
     DORenewManager *mgr = [DORenewManager sharedManager];
     NSString *scheme = mgr.urlScheme;
     NSString *guide = [NSString stringWithFormat:
-        @"Tự động hóa 100%% (0 VPN · 0 Wi-Fi · không cần bấm tay):\n\n"
-        @"1. Tạo 1 phím tắt tên \"AutoHotspot\" trong Phím tắt (chỉ 2 dòng, dùng chung cho mọi app):\n"
-        @"   • Nếu [Đầu vào phím tắt] là \"off\" → Đặt Điểm truy cập cá nhân: Tắt\n"
-        @"   • Ngược lại → Đặt Điểm truy cập cá nhân: Bật\n"
-        @"   → Khi dùng 4G/5G và bấm Gia hạn, %@ tự chạy AutoHotspot bật Hotspot → gia hạn → tự tắt Hotspot!\n\n"
-        @"2. Tự gia hạn hàng ngày (100%% rảnh tay qua Tự động hóa Phím tắt):\n"
-        @"   • Thời gian trong ngày (Chạy ngay lập tức) → Đặt Điểm truy cập cá nhân: Bật → Chờ 2s → Mở URL: %@://refresh → Chờ 10s → Đặt Điểm truy cập cá nhân: Tắt.",
-        mgr.appDisplayTitle, scheme];
+        @"Gia hạn không cần VPN (chỉ cài lần đầu qua cáp USB Windows/macOS/Linux):\n\n"
+        @"• Có Wi-Fi: bấm Gia hạn ngay (0 VPN).\n"
+        @"• Dùng 4G/5G không Wi-Fi: gạt bật Điểm truy cập cá nhân trong Trung tâm điều khiển rồi bấm Gia hạn ngay (0 VPN), hoặc bật WireGuard (Loopback.conf).\n\n"
+        @"Tự gia hạn hàng ngày qua Tự động hóa Phím tắt:\n"
+        @"• Thời gian trong ngày (Chạy ngay lập tức) → Đặt Điểm truy cập cá nhân: Bật → Chờ 2s → Mở URL: %@://refresh → Chờ 10s → Đặt Điểm truy cập cá nhân: Tắt.",
+        scheme];
     [self showAlertTitle:@"Tự động hóa hàng ngày" message:guide];
 }
 

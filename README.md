@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s21)</strong></a>
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s22)</strong></a>
   &nbsp;•&nbsp;
   <a href="https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/Loopback.conf"><strong>📄 File WireGuard Loopback.conf</strong></a>
   &nbsp;•&nbsp;
@@ -36,7 +36,7 @@
 - **Giữ nguyên Passcode, Touch ID / Face ID &amp; iCloud:** Khác với `palera1n` trên chip A11 (iPhone 8 / 8 Plus / X iOS 16 bắt buộc bỏ mật khẩu khóa màn hình và mất vân tay), `Dopamine-S` chạy ở chế độ semi-untethered nên **mật khẩu khóa màn hình, Touch ID / Face ID, Apple Pay và iCloud hoạt động nguyên vẹn 100%**.
 - **Khởi động lại máy không cần PC kích lại:** Sau khi tắt nguồn mở lại, app `Dopamine-S` / `Dopamine-RH` và toàn bộ tweak vẫn còn nguyên — chỉ cần mở app bấm **Jailbreak** vài giây là Sileo lên lại ngay.
 - **Tự gia hạn chứng chỉ 7 ngày (~2 giây) &amp; tự chuyển đổi nguồn ký:** Dù cài ban đầu qua USB, ESign, KSign, chứng chỉ Enterprise, `.p12` hay Sideloadly — chỉ cần nhập file ghép nối (`pairing.plist` / `.mobiledevicepairing`) rồi đăng nhập Apple ID miễn phí và bấm **Gia hạn ngay**. App tự gia hạn nhanh qua `misagent` trong ~2 giây mà không cần máy tính.
-- **Bộ cài USB gọn nhẹ cho cả 3 hệ điều hành + Hỗ trợ `a-Shell mini` (iOS 27+):** Chạy 1 lần đầu trên **Windows**, **macOS (Apple Silicon &amp; Intel)** hoặc **Linux (`x86_64` &amp; `aarch64`)** — tự ghép nối Trust USB, tự bật Wi-Fi Lockdown, tự ký và chép sẵn khóa ký + file ghép nối vào app.
+- **Bộ cài cắm dây USB gọn nhẹ cho cả 3 hệ điều hành (Windows · macOS · Linux):** Chạy 1 lần đầu qua cáp USB — tự ghép nối Trust USB, xuất mặc định file ghép nối **Classic Lockdown** (hỗ trợ tự gia hạn **0-VPN &amp; 0-Wi-Fi** qua Wi-Fi `en0` hoặc 5G + Điểm truy cập cá nhân `bridge100`, dự phòng WireGuard cục bộ `127.0.0.1:51820`), tự bật Wi-Fi Lockdown, tự ký và chép sẵn khóa ký vào app.
 - **Có đủ 2 phiên bản Rootless &amp; RootHide:**
   - **`Dopamine-S` (Rootless)** — dựng từ `opa334/Dopamine 3.0.13` (`5b1d2c1c3b`), cài trực tiếp hầu hết tweak rootless trên Sileo.
   - **`Dopamine-RH` (RootHide)** — dựng từ `roothide/Dopamine-roothide 3.0.13-30` (`9617d75f47`), đi kèm **RootHide Manager** giúp ẩn jailbreak theo từng app (hỗ trợ qua mặt app ngân hàng / game chống jailbreak tốt hơn).

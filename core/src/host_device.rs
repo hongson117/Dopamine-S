@@ -558,13 +558,19 @@ pub async fn start_classic_heartbeat_for_provider(
 ) -> Result<ClassicHeartbeatGuard, String> {
     let route = p.route_summary();
     let (mut hb, port, ssl) = connect_classic_service::<HeartbeatClient>(p, "heartbeat").await?;
+    let mut interval = 15u64;
+    if let Ok(Ok(first_interval)) =
+        tokio::time::timeout(Duration::from_millis(1200), hb.get_marco(5)).await
+    {
+        interval = first_interval.clamp(5, 60);
+        let _ = hb.send_polo().await;
+    }
     let summary = format!("{route} -> heartbeat port={port} ssl={ssl}");
     let handle = tokio::spawn(async move {
-        let mut interval = 15u64;
         loop {
             match hb.get_marco(interval.saturating_add(10)).await {
                 Ok(next_interval) => {
-                    interval = next_interval.max(5);
+                    interval = next_interval.clamp(5, 60);
                     if hb.send_polo().await.is_err() {
                         break;
                     }
@@ -573,6 +579,7 @@ pub async fn start_classic_heartbeat_for_provider(
             }
         }
     });
+    tokio::time::sleep(Duration::from_millis(80)).await;
     Ok(ClassicHeartbeatGuard { handle, summary })
 }
 

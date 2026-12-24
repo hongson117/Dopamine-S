@@ -81,7 +81,6 @@ extern NSNotificationName const DORenewStatusDidChangeNotification;
 - (void)ensureWireGuardReflector;
 - (NSURL *)wireGuardLoopbackConfigFileURL;
 - (void)openWireGuardStore;
-- (void)openAShellMiniStore;
 - (NSString *)latestVariantIPAURLString;
 
 /// Save / clear Apple ID credentials in independent Dopamine-S Keychain.

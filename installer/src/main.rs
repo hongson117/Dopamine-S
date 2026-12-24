@@ -520,7 +520,8 @@ fn revoke_prompt(certs: Vec<DevelopmentCertificate>) -> MaxCertsCallbackFuture {
             "Gõ THU HOI để xác nhận thu hồi: ",
             "Type REVOKE (or THU HOI) to confirm: ",
         ));
-        if !confirm.eq_ignore_ascii_case("THU HOI") && !confirm.eq_ignore_ascii_case("REVOKE") {
+        let normalized: String = confirm.chars().filter(|c| !c.is_whitespace()).collect();
+        if !normalized.eq_ignore_ascii_case("THUHOI") && !normalized.eq_ignore_ascii_case("REVOKE") {
             return Ok(None);
         }
         Ok(certs[idx].serial_number.clone().map(|s| vec![s]))

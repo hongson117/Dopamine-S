@@ -293,15 +293,28 @@ pub async fn prepare_wireless(provider: &impl IdeviceProvider, expected_udid: &s
     .await
 }
 
-/// Creates either a RemotePairing record (iOS 17+) or Classic Lockdown pairing plist (iOS 15-16).
+/// Creates a Classic Lockdown pairing plist first (works across iOS 15–27+ for native 0-VPN &
+/// 0-Wi-Fi `lo0` renewal over Wi-Fi `en0` or Personal Hotspot `bridge100`, plus WireGuard fallback).
+/// Falls back to iOS 17+ RemotePairing only if Classic Lockdown is unavailable.
 pub async fn build_pairing_payload(
     provider: &impl IdeviceProvider,
     ios_version: &str,
 ) -> Result<(Vec<u8>, &'static str), String> {
+    if let Ok(pf) = bounded(async {
+        provider
+            .get_pairing_file()
+            .await
+            .map_err(|e| format!("Không đọc được Lockdown pairing record từ usbmuxd: {e}"))
+    })
+    .await
+    {
+        if let Ok(bytes) = pf.serialize() {
+            return Ok((bytes, "Classic Lockdown (0-VPN Wi-Fi/Hotspot & WireGuard)"));
+        }
+    }
+
     let major = parse_ios_major(ios_version);
     if major >= 17 {
-        // Attempt iOS 17+ RemotePairing first (two-pass connect matching upstream idevice_pair);
-        // fall back cleanly to Classic Lockdown if unavailable on the target build.
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -327,22 +340,11 @@ pub async fn build_pairing_payload(
             }
         }
         if rp_ok {
-            return Ok((created.to_bytes(), "RemotePairing (iOS 17–26)"));
+            return Ok((created.to_bytes(), "RemotePairing (iOS 17–27 dự phòng)"));
         }
     }
 
-    // Classic Lockdown pairing record (required for iOS 15.0 – 16.7.x including iPhone 8 Plus iOS 16.7.12!)
-    let pf = bounded(async {
-        provider
-            .get_pairing_file()
-            .await
-            .map_err(|e| format!("Không đọc được Lockdown pairing record từ usbmuxd: {e}"))
-    })
-    .await?;
-    let bytes = pf
-        .serialize()
-        .map_err(|e| format!("Không tuần tự hóa được pairing.plist: {e}"))?;
-    Ok((bytes, "Classic Lockdown (iOS 15–16)"))
+    Err("Không đọc được file ghép nối từ usbmuxd. Giữ iPhone mở khóa và bấm Tin cậy máy tính rồi thử lại.".into())
 }
 
 async fn open_documents(provider: &impl IdeviceProvider, bundle_id: &str) -> Result<AfcClient, String> {
