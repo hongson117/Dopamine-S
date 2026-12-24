@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: "Optional release tag (e.g. v3.0.13-s22) to bake into DSReleaseTag and attach Rootless assets"
+        required: false
+        default: ""
       reuse_ipa_tag:
         description: "Optional existing release tag (e.g. v3.0.13-s1) to reuse verified Dopamine-S.ipa for fast installer-only rebuilds"
         required: false
@@ -39,7 +43,7 @@ jobs:
 
   build-ipa:
     needs: [rust-tests]
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Fast reuse verified Dopamine-S.ipa from release tag
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '' }}
@@ -116,8 +120,9 @@ jobs:
         run: |
           git clone https://github.com/CRKatri/trustcache /tmp/trustcache
           cd /tmp/trustcache
-          export CFLAGS="-I$(brew --prefix openssl)/include -arch arm64"
-          export LDFLAGS="-L$(brew --prefix openssl)/lib -arch arm64"
+          HOST_ARCH="$(uname -m)"
+          export CFLAGS="-I$(brew --prefix openssl)/include -arch ${HOST_ARCH}"
+          export LDFLAGS="-L$(brew --prefix openssl)/lib -arch ${HOST_ARCH}"
           gmake -j$(sysctl -n hw.logicalcpu) OPENSSL=1
           sudo cp trustcache /opt/procursus/bin/
 
@@ -130,8 +135,9 @@ jobs:
       - name: Apply Dopamine-S patch (pure UIKit + libdopamine_renew.a)
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
-          TAG_ARG="${GITHUB_REF_NAME}"
-          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s17"; fi
+          TAG_ARG="${{ inputs.release_tag }}"
+          if [[ -z "${TAG_ARG}" ]]; then TAG_ARG="${GITHUB_REF_NAME}"; fi
+          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s22"; fi
           python3 ios/patches/apply_dopamine_s.py \
             --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine" \
             --repo-root "${GITHUB_WORKSPACE}" \
@@ -330,11 +336,11 @@ jobs:
             dopamine-s-linux-x86_64.tar.gz
             dopamine-s-linux-aarch64.tar.gz
             SHA256SUMS.txt
-      - name: Publish GitHub Release (tags or reuse_ipa_tag dispatch)
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.reuse_ipa_tag != ''
+      - name: Publish GitHub Release (tags or release_tag/reuse_ipa_tag dispatch)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '' || inputs.reuse_ipa_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          REL_TAG: ${{ inputs.reuse_ipa_tag || github.ref_name }}
+          REL_TAG: ${{ inputs.release_tag || inputs.reuse_ipa_tag || github.ref_name }}
         run: |
           if gh release view "${REL_TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${REL_TAG}" -R "${GITHUB_REPOSITORY}" \
