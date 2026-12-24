@@ -36,13 +36,12 @@ use crate::self_refresh::{
 
 const MACHINE_NAME: &str = "Dopamine-S";
 
-/// Live-verified default Anisette v3 failover list (stable GSA-passing servers prioritized first).
+/// Live-verified default Anisette v3 failover list (GSA-passing servers prioritized first).
 const DEFAULT_ANISETTE: &[&str] = &[
     "https://mac-ani.jkcoxson.com",
+    "https://ani.iloader.app",
     "https://ani.sidestore.io",
     "https://ani.jkcoxson.com",
-    "https://anisette.lillq.me",
-    "https://ani.iloader.app",
     "https://ani.npeg.us",
 ];
 

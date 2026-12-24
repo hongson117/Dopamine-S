@@ -46,10 +46,9 @@ use x509_cert::der::Decode;
 const MACHINE_NAME: &str = "Dopamine-S";
 const ANISETTE: &[&str] = &[
     "https://mac-ani.jkcoxson.com",
+    "https://ani.iloader.app",
     "https://ani.sidestore.io",
     "https://ani.jkcoxson.com",
-    "https://anisette.lillq.me",
-    "https://ani.iloader.app",
     "https://ani.npeg.us",
 ];
 

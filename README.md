@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s19)</strong></a>
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s20)</strong></a>
   &nbsp;•&nbsp;
   <a href="https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/Loopback.conf"><strong>📄 File WireGuard Loopback.conf</strong></a>
   &nbsp;•&nbsp;
@@ -22,7 +22,7 @@
   <a href="#xử-lý-sự-cố-thường-gặp-trên-windows-bad-device--os-error-225">Sửa lỗi Windows</a>
 </p>
 
-> 🔔 **Cập nhật quan trọng (`v3.0.13-s18` — Tháng 12/2026):** Sửa lỗi GSA `resync` (`hsc 434`) & ưu tiên máy chủ Anisette ổn định, đồng thời giữ trọn gói sửa lỗi hết 7 ngày vẫn out & WireGuard chạy nền trên iOS 15–16:
+> 🔔 **Cập nhật quan trọng (`v3.0.13-s20` — Tháng 12/2026):** Hỗ trợ ký **0-VPN · 0-Wi-Fi** qua `lo0` (Wi-Fi `en0` / Điểm truy cập cá nhân `bridge100`) + cập nhật danh sách máy chủ Anisette v3 đã kiểm chứng thực tế (`mac-ani.jkcoxson.com` → `ani.iloader.app` → `ani.sidestore.io` → `ani.jkcoxson.com` → `ani.npeg.us`, gỡ bỏ `anisette.lillq.me` lỗi HTML) & giữ trọn gói sửa lỗi hết 7 ngày trên iOS 15–16:
 > 1. **Sửa lỗi GSA `resync` + tối ưu máy chủ Anisette (`v3.0.13-s18`):** Bước 2 (`proof login request`) sử dụng đúng `cpd` mới sau khi `resync`, ưu tiên các máy chủ Anisette ổn định (`mac-ani.jkcoxson.com` → `ani.sidestore.io` → `ani.jkcoxson.com` → `anisette.lillq.me`), và tự làm sạch `ani_state` cũ khi gặp `-22406`.
 > 2. **Gắn đủ App Group &amp; bảo chứng 2 lớp `embedded.mobileprovision ≤ 3 ngày`:** Tự gọi `ensure_app_group` → `ensure_group_feature` → `assign_app_group`, đối chiếu 100% `Entitlements` + `ProvisionedDevices` trước khi cài qua `misagent`, và tự ký lại đầy đủ + `installation_proxy` Upgrade khi `embedded.mobileprovision ≤ 3 ngày`.
 > 3. **Rebind đồng bộ WireGuard `127.0.0.1:51820` + retry 4 lần khi tỉnh nền:** Khắc phục tình trạng iOS thu hồi socket UDP khi app ngủ nền gây lỗi `[TCP connect lỗi]` trên `10.7.0.1:62078`, sửa crash AutoLayout luồng nền và tự dọn rác `.ipa` cũ trong `/tmp`.
