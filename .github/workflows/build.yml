@@ -73,19 +73,7 @@ jobs:
       - name: Configure Procursus GNU Make (gmake, zero Homebrew wait)
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
-          PROCURSUS_MAKE="$(find /opt/procursus -maxdepth 3 -type f -name make 2>/dev/null | head -n 1)"
-          if [[ -z "${PROCURSUS_MAKE}" ]]; then
-            echo "ERROR: Procursus make not found!"
-            find /opt/procursus -maxdepth 3 -ls
-            exit 1
-          fi
-          echo "Found Procursus make at: ${PROCURSUS_MAKE}"
-          sudo mkdir -p /opt/procursus/bin
-          sudo ln -sf "${PROCURSUS_MAKE}" /opt/procursus/bin/gmake
-          if [[ "${PROCURSUS_MAKE}" != "/opt/procursus/bin/make" ]]; then
-            sudo ln -sf "${PROCURSUS_MAKE}" /opt/procursus/bin/make
-          fi
-          echo "PATH=/opt/procursus/bin:/opt/procursus/usr/bin:$PATH" >> $GITHUB_ENV
+          echo "PATH=/opt/procursus/libexec/gnubin:/opt/procursus/bin:$PATH" >> $GITHUB_ENV
           /opt/procursus/bin/gmake --version
 
       - uses: dtolnay/rust-toolchain@stable
