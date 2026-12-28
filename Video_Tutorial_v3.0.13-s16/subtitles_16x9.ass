@@ -1,0 +1,29 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Segoe UI,42,&H00FFFFFF,&H0000FFFF,&H950B1416,&H950B1416,-1,0,0,0,100,100,0,0,3,14,0,2,120,120,44,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.30,0:00:06.52,Default,,0,0,0,,Apple vừa gỡ LocalDevVPN khỏi App Store và buộc sing-box bỏ\Ntính năng loopback.
+Dialogue: 0,0:00:06.52,0:00:12.83,Default,,0,0,0,,Dùng Dopamine ký Apple ID miễn phí nay không cần app lách luật\Nhay thuê VPS nữa.
+Dialogue: 0,0:00:12.98,0:00:24.05,Default,,0,0,0,,Dopamine-S & RH v3.0.13-s16 tích hợp sẵn bộ phản xạ WireGuard\Ncục bộ 127.0.0.1:51820.
+Dialogue: 0,0:00:24.05,0:00:35.51,Default,,0,0,0,,Chạy 100% offline trên iPhone (<1 ms) · Hỗ trợ cả Rootless &\NRootHide (iOS 15 – 16.6.1).
+Dialogue: 0,0:00:35.66,0:00:46.78,Default,,0,0,0,,Bước 1: Cắm cáp USB iPhone → Laptop, bấm Tin cậy rồi mở bộ cài\Ntrên máy tính.
+Dialogue: 0,0:00:46.78,0:01:01.66,Default,,0,0,0,,Chọn số 1 (hoặc Enter): Cài mới + tự gia hạn 7 ngày · Số 2:\NSửa file ghép nối · Số 3: Kiểm tra cáp USB.
+Dialogue: 0,0:01:01.81,0:01:10.41,Default,,0,0,0,,Đã cài sẵn bản cũ? Không cần cắm cáp: Tự gia hạn → Kiểm tra\Nbản mới trên GitHub.
+Dialogue: 0,0:01:10.41,0:01:18.90,Default,,0,0,0,,Chọn Tải, ký & nâng cấp 1 chạm lên s16 — giữ nguyên toàn bộ dữ\Nliệu & Apple ID.
+Dialogue: 0,0:01:19.05,0:01:26.55,Default,,0,0,0,,Bước 2: Tải miễn phí app WireGuard chính chủ trên App Store\N(iOS 15+).
+Dialogue: 0,0:01:26.55,0:01:36.63,Default,,0,0,0,,Mở Dopamine → Tự gia hạn → thấy dòng xanh "WireGuard cục bộ\N(127.0.0.1:51820): Đang sẵn sàng".
+Dialogue: 0,0:01:36.78,0:01:43.42,Default,,0,0,0,,Bước 3: Bấm "Xuất & Thiết lập Loopback.conf cho WireGuard (0\Ncần VPS)".
+Dialogue: 0,0:01:43.42,0:01:50.71,Default,,0,0,0,,Chọn Xuất sang WireGuard → chạm biểu tượng WireGuard → Lưu\N(không cần gõ tay).
+Dialogue: 0,0:01:50.86,0:02:00.10,Default,,0,0,0,,Bước 4: Bật công tắc Loopback trong WireGuard → quay lại bấm\N"Kiểm tra kết nối 10.7.0.1".
+Dialogue: 0,0:02:00.10,0:02:08.73,Default,,0,0,0,,Bấm "Gia hạn ngay (+7 ngày)" (~2 giây). Mẹo: vuốt đóng\NSideStore nếu đang chạy nền.
+Dialogue: 0,0:02:08.88,0:02:19.25,Default,,0,0,0,,Chủ động tự gia hạn & tự nâng cấp Dopamine ngay trên iPhone\Nbằng WireGuard chính chủ.
+Dialogue: 0,0:02:19.25,0:02:27.43,Default,,0,0,0,,Tải ngay v3.0.13-s16 miễn phí tại:\Ngithub.com/hongson117/Dopamine-S

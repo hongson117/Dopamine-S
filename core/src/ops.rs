@@ -36,10 +36,12 @@ use crate::self_refresh::{
 
 const MACHINE_NAME: &str = "Dopamine-S";
 
-/// Live-verified default Anisette v3 failover list (GSA-passing servers prioritized first).
+/// Live-verified default Anisette v3 failover list (GSA-passing macOS-ADI servers prioritized first).
 const DEFAULT_ANISETTE: &[&str] = &[
-    "https://mac-ani.jkcoxson.com",
     "https://ani.iloader.app",
+    "https://mac-ani.jkcoxson.com",
+    "https://new.ani.sidestore.io",
+    "https://ani3.stikstore.app",
     "https://ani.sidestore.io",
     "https://ani.jkcoxson.com",
     "https://ani.npeg.us",
@@ -214,7 +216,7 @@ async fn login_apple_account(
         let _ = std::fs::create_dir_all(&dir);
         let state_file = dir.join(isideload::anisette::remote_v3::ANISETTE_STATE_KEY);
 
-        for attempt in 0..2 {
+        for attempt in 0..6 {
             let had_cached_state = state_file.is_file();
             let provider = match RemoteV3AnisetteProvider::new(
                 url,
@@ -294,6 +296,19 @@ async fn login_apple_account(
                         || e.code == "deadline_exceeded"
                     {
                         return Err(e);
+                    }
+                    if lower.contains("-29004") || lower.contains("environment mismatch") {
+                        let _ = std::fs::remove_file(&state_file);
+                        let _ = std::fs::remove_file(&sticky_path);
+                        if attempt + 1 < 6 {
+                            ui.diagnostic(&format!(
+                                "Apple từ chối identity Anisette (-29004) trên {url}, tạo identity mới ({}/6)",
+                                attempt + 2
+                            ));
+                            continue;
+                        }
+                        last_err = format!("{} [{url}]", e.message);
+                        break;
                     }
                     if attempt == 0 && had_cached_state {
                         let _ = std::fs::remove_file(&state_file);

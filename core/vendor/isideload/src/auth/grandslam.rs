@@ -222,12 +222,24 @@ impl GrandSlam {
             HeaderValue::from_str(&client_info.user_agent)?,
         );
         headers.insert(
+            "X-Apple-Client-App-Name",
+            HeaderValue::from_static("Xcode"),
+        );
+        headers.insert(
+            "X-Apple-I-Client-Bundle-Id",
+            HeaderValue::from_static("com.apple.dt.Xcode"),
+        );
+        headers.insert(
             "X-Xcode-Version",
             HeaderValue::from_static("27.0 (27A5218g)"),
         );
         headers.insert(
             "X-Apple-App-Info",
             HeaderValue::from_static("com.apple.gs.xcode.auth"),
+        );
+        headers.insert(
+            "X-Apple-I-SRL-NO",
+            HeaderValue::from_static("C02000000000"),
         );
         headers.insert(
             reqwest::header::CONNECTION,

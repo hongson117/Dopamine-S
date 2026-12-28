@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s22)</strong></a>
+  <a href="https://github.com/hongson117/Dopamine-S/releases/latest"><strong>⬇️ Tải bản mới nhất (v3.0.13-s23)</strong></a>
   &nbsp;•&nbsp;
   <a href="https://raw.githubusercontent.com/hongson117/Dopamine-S/main/profiles/Loopback.conf"><strong>📄 File WireGuard Loopback.conf</strong></a>
   &nbsp;•&nbsp;
@@ -22,7 +22,7 @@
   <a href="#xử-lý-sự-cố-thường-gặp-trên-windows-bad-device--os-error-225">Sửa lỗi Windows</a>
 </p>
 
-> 🔔 **Cập nhật quan trọng (`v3.0.13-s22` — Tháng 12/2026):** Bộ cài USB mặc định xuất file ghép nối **Classic Lockdown** (tự gia hạn **0-VPN · 0-Wi-Fi** qua Wi-Fi `en0` hoặc 5G + Điểm truy cập cá nhân `bridge100`), bổ sung **Heartbeat Marco/Polo (`com.apple.mobile.heartbeat`)** chống ngắt kết nối AFC trên iOS 15–26+, chuyển phím tắt `AutoHotspot` sang chế độ tùy chọn (mặc định mở thẳng màn hình Cài đặt Điểm truy cập cá nhân để không báo lỗi thiếu phím tắt), gọn giao diện chỉ còn cài cắm dây USB, và chấp nhận gõ `THUHOI` / `THU HOI` / `REVOKE` khi thu hồi chứng chỉ. Vẫn giữ trọn danh sách máy chủ Anisette v3 đã kiểm chứng (`mac-ani.jkcoxson.com` → `ani.iloader.app` → `ani.sidestore.io` → `ani.jkcoxson.com` → `ani.npeg.us`), bộ phản xạ **WireGuard cục bộ `127.0.0.1:51820`** dự phòng và trọn gói sửa lỗi hết 7 ngày:
+> 🔔 **Cập nhật quan trọng (`v3.0.13-s23` — 28/12/2026):** **Vá khẩn cấp lỗi Apple GSA `-20970` và `-29004` (thay đổi mới của Apple từ 25/12/2026):** bổ sung đầy đủ bộ header chuẩn `X-Apple-Client-App-Name: Xcode`, `X-Apple-I-Client-Bundle-Id: com.apple.dt.Xcode`, `X-Apple-I-SRL-NO: C02000000000` và `capp: Xcode` trong `cpd` (đồng bộ bản vá chính thức `nab138/isideload`), nâng khóa phiên sang `ani_state_3` để tự cấp mới identity sạch, và tự động thử tối đa 6 identity sạch/máy chủ khi gặp `-29004`. Giữ nguyên toàn bộ nâng cấp của `s22` (Classic Lockdown 0-VPN · 0-Wi-Fi Hotspot + Heartbeat Marco/Polo + bộ cài USB gọn + `AutoHotspot` tùy chọn):
 > 1. **Sửa lỗi GSA `resync` + tối ưu máy chủ Anisette (`v3.0.13-s18`):** Bước 2 (`proof login request`) sử dụng đúng `cpd` mới sau khi `resync`, ưu tiên các máy chủ Anisette ổn định (`mac-ani.jkcoxson.com` → `ani.sidestore.io` → `ani.jkcoxson.com` → `anisette.lillq.me`), và tự làm sạch `ani_state` cũ khi gặp `-22406`.
 > 2. **Gắn đủ App Group &amp; bảo chứng 2 lớp `embedded.mobileprovision ≤ 3 ngày`:** Tự gọi `ensure_app_group` → `ensure_group_feature` → `assign_app_group`, đối chiếu 100% `Entitlements` + `ProvisionedDevices` trước khi cài qua `misagent`, và tự ký lại đầy đủ + `installation_proxy` Upgrade khi `embedded.mobileprovision ≤ 3 ngày`.
 > 3. **Rebind đồng bộ WireGuard `127.0.0.1:51820` + retry 4 lần khi tỉnh nền:** Khắc phục tình trạng iOS thu hồi socket UDP khi app ngủ nền gây lỗi `[TCP connect lỗi]` trên `10.7.0.1:62078`, sửa crash AutoLayout luồng nền và tự dọn rác `.ipa` cũ trong `/tmp`.
@@ -58,9 +58,9 @@ Theo đúng phạm vi hỗ trợ của `opa334/Dopamine 3.0.13`:
 
 ---
 
-## Tải về bản phát hành mới nhất (`v3.0.13-s22`)
+## Tải về bản phát hành mới nhất (`v3.0.13-s23`)
 
-Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s22`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
+Tải trực tiếp tại trang **[Releases Latest (`v3.0.13-s23`)](https://github.com/hongson117/Dopamine-S/releases/latest)** — chọn **1 trong 2 nhánh** bên dưới:
 
 ### Nhánh 1 — `Dopamine-S` (Rootless · `opa334/Dopamine 3.0.13`)
 | Hệ điều hành / Gói | File cần tải | Cách chạy |

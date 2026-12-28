@@ -128,7 +128,7 @@ jobs:
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_ipa_tag != '') }}
         run: |
           TAG_ARG="${{ inputs.release_tag || github.ref_name }}"
-          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s17"; fi
+          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s23"; fi
           python3 ios/patches/apply_dopamine_s.py \
             --variant roothide \
             --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine-roothide" \

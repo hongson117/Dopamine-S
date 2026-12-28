@@ -26,8 +26,8 @@ use crate::auth::grandslam::{GrandSlam, GrandSlamErrorChecker};
 use crate::util::plist::PlistDataExtract;
 use crate::util::storage::{SideloadingStorage, new_storage};
 
-pub const DEFAULT_ANISETTE_V3_URL: &str = "https://mac-ani.jkcoxson.com";
-pub const ANISETTE_STATE_KEY: &str = "ani_state";
+pub const DEFAULT_ANISETTE_V3_URL: &str = "https://ani.iloader.app";
+pub const ANISETTE_STATE_KEY: &str = "ani_state_3";
 pub const DEFAULT_CLIENT_INFO: &str =
     "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 pub const DEFAULT_USER_AGENT: &str = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0";

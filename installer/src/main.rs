@@ -45,8 +45,10 @@ use x509_cert::der::Decode;
 
 const MACHINE_NAME: &str = "Dopamine-S";
 const ANISETTE: &[&str] = &[
-    "https://mac-ani.jkcoxson.com",
     "https://ani.iloader.app",
+    "https://mac-ani.jkcoxson.com",
+    "https://new.ani.sidestore.io",
+    "https://ani3.stikstore.app",
     "https://ani.sidestore.io",
     "https://ani.jkcoxson.com",
     "https://ani.npeg.us",
@@ -428,7 +430,7 @@ async fn login_apple(storage: &Path, email: &str, password: &str) -> Result<Appl
         );
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let state_file = dir.join(isideload::anisette::remote_v3::ANISETTE_STATE_KEY);
-        for attempt in 0..2 {
+        for attempt in 0..6 {
             let had_cached_state = state_file.is_file();
             let provider = match RemoteV3AnisetteProvider::new(
                 url.as_str(),
@@ -475,6 +477,13 @@ async fn login_apple(storage: &Path, email: &str, password: &str) -> Result<Appl
                         .any(|n| lower.contains(n))
                     {
                         return Err(last);
+                    }
+                    if lower.contains("-29004") || lower.contains("environment mismatch") {
+                        let _ = std::fs::remove_file(&state_file);
+                        if attempt + 1 < 6 {
+                            continue;
+                        }
+                        break;
                     }
                     if attempt == 0 && had_cached_state {
                         let _ = std::fs::remove_file(&state_file);
