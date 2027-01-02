@@ -279,11 +279,14 @@ async fn login_apple_account(
                 }
                 Err(e) => {
                     let lower = e.message.to_lowercase();
-                    if attempt == 0 && had_cached_state && lower.contains("-22406") {
+                    if attempt == 0
+                        && had_cached_state
+                        && (lower.contains("-22406") || lower.contains("-20970"))
+                    {
                         let _ = std::fs::remove_file(&state_file);
                         let _ = std::fs::remove_file(&sticky_path);
                         ui.diagnostic(&format!(
-                            "Xóa cache ani_state cũ trên {url} sau lỗi -22406 và thử lại 1 lần sạch"
+                            "Xóa cache ani_state cũ trên {url} sau lỗi xác thực và thử lại 1 lần sạch"
                         ));
                         continue;
                     }

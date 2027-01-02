@@ -37,7 +37,7 @@ impl AnisetteData {
             ("X-Apple-I-Client-Time".to_string(), iso8601_utc_now()),
             ("X-Apple-I-TimeZone".to_string(), "UTC".to_string()),
             ("X-Apple-Locale".to_string(), "en_US".to_string()),
-            ("X-Apple-I-SRL-NO".to_string(), "C02000000000".to_string()),
+            ("X-Apple-I-SRL-NO".to_string(), "C02000010000".to_string()),
             ("X-Apple-I-MD-RINFO".to_string(), self.routing_info.clone()),
             ("X-Apple-I-MD-LU".to_string(), self._local_user_id.clone()),
             (

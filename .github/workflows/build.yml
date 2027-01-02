@@ -149,7 +149,7 @@ jobs:
         run: |
           TAG_ARG="${{ inputs.release_tag }}"
           if [[ -z "${TAG_ARG}" ]]; then TAG_ARG="${GITHUB_REF_NAME}"; fi
-          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s23"; fi
+          if [[ "${TAG_ARG}" != v* ]]; then TAG_ARG="v3.0.13-s24"; fi
           python3 ios/patches/apply_dopamine_s.py \
             --dopamine-dir "${GITHUB_WORKSPACE}/upstream/Dopamine" \
             --repo-root "${GITHUB_WORKSPACE}" \

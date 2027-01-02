@@ -223,11 +223,11 @@ impl GrandSlam {
         );
         headers.insert(
             "X-Apple-Client-App-Name",
-            HeaderValue::from_static("Xcode"),
+            HeaderValue::from_static("isideload"),
         );
         headers.insert(
             "X-Apple-I-Client-Bundle-Id",
-            HeaderValue::from_static("com.apple.dt.Xcode"),
+            HeaderValue::from_static("me.nabdev.isideload"),
         );
         headers.insert(
             "X-Xcode-Version",
@@ -239,7 +239,7 @@ impl GrandSlam {
         );
         headers.insert(
             "X-Apple-I-SRL-NO",
-            HeaderValue::from_static("C02000000000"),
+            HeaderValue::from_static("C02000010000"),
         );
         headers.insert(
             reqwest::header::CONNECTION,
